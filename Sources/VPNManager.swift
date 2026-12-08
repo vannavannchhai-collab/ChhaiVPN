@@ -1,8 +1,10 @@
 import Foundation
 import AVFoundation
+import Network
 import Libbox
 
 class SimplePlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
+    var logHandler: ((String) -> Void)?
     func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {}
     func usePlatformAutoDetectControl() -> Bool { return false }
     func autoDetectControl(_ fd: Int32) throws {}
@@ -10,7 +12,11 @@ class SimplePlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
     func packageName(byUid uid: Int32, error: NSErrorPointer) -> String { return "" }
     func uid(byPackageName packageName: String?, ret0_: UnsafeMutablePointer<Int32>?) throws {}
     func useProcFS() -> Bool { return false }
-    func writeLog(_ message: String?) { if let msg = message { print("[Libbox] \(msg)") } }
+    func writeLog(_ message: String?) {
+        if let msg = message {
+            DispatchQueue.main.async { self.logHandler?(msg) }
+        }
+    }
     func usePlatformDefaultInterfaceMonitor() -> Bool { return false }
     func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
     func closeDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
@@ -27,12 +33,26 @@ class SimplePlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
 
 class VPNManager: ObservableObject {
     @Published var isConnected = false
-    @Published var statusText = "Disconnected"
+    @Published var statusText = "Tap to Connect"
     @Published var errorMessage: String?
+    @Published var servers: [ServerConfig] = []
+    @Published var selectedServerID: UUID?
+    @Published var connectedSeconds: Int = 0
+    @Published var uploadBytes: Int64 = 0
+    @Published var downloadBytes: Int64 = 0
+    @Published var logs: [String] = []
+    @Published var isTestingPing = false
 
     private var boxService: LibboxBoxService?
     private let platform = SimplePlatformInterface()
     private var audioPlayer: AVAudioPlayer?
+    private var statsTimer: Timer?
+    private let storageKey = "chhaivpn_saved_servers_v2"
+    private let selectedKey = "chhaivpn_selected_id_v2"
+
+    var selectedServer: ServerConfig? {
+        servers.first(where: { $0.id == selectedServerID }) ?? servers.first
+    }
 
     init() {
         let baseDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
@@ -40,16 +60,94 @@ class VPNManager: ObservableObject {
         let tempDir = NSTemporaryDirectory()
         try? FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
         LibboxSetup(baseDir, workDir, tempDir, false)
+
+        platform.logHandler = { [weak self] msg in
+            self?.appendLog(msg)
+        }
+        loadServers()
     }
 
-    func toggle(vlessLink: String) {
-        if isConnected { stop() } else { start(vlessLink: vlessLink) }
+    func appendLog(_ text: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        let line = "[\(formatter.string(from: Date()))] \(text)"
+        logs.append(line)
+        if logs.count > 120 { logs.removeFirst(logs.count - 120) }
     }
 
-    func start(vlessLink: String) {
+    func loadServers() {
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let decoded = try? JSONDecoder().decode([ServerConfig].self, from: data) {
+            self.servers = decoded
+        }
+        if let savedIDStr = UserDefaults.standard.string(forKey: selectedKey),
+           let uuid = UUID(uuidString: savedIDStr) {
+            self.selectedServerID = uuid
+        } else {
+            self.selectedServerID = self.servers.first?.id
+        }
+    }
+
+    func saveServers() {
+        if let encoded = try? JSONEncoder().encode(servers) {
+            UserDefaults.standard.set(encoded, forKey: storageKey)
+        }
+        if let id = selectedServerID {
+            UserDefaults.standard.set(id.uuidString, forKey: selectedKey)
+        }
+    }
+
+    func addServer(uri: String) -> Bool {
+        let lines = uri.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        var addedAny = false
+        for line in lines {
+            if let config = try? VLESSParser.parseMetadata(from: line) {
+                servers.append(config)
+                selectedServerID = config.id
+                addedAny = true
+                appendLog("Added server: \(config.name)")
+            }
+        }
+        if addedAny {
+            saveServers()
+            errorMessage = nil
+        } else {
+            errorMessage = "Invalid VLESS link. Must start with vless://"
+        }
+        return addedAny
+    }
+
+    func deleteServer(at offsets: IndexSet) {
+        servers.remove(atOffsets: offsets)
+        if !servers.contains(where: { $0.id == selectedServerID }) {
+            selectedServerID = servers.first?.id
+        }
+        saveServers()
+    }
+
+    func selectServer(_ server: ServerConfig) {
+        selectedServerID = server.id
+        saveServers()
+        if isConnected {
+            stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.start()
+            }
+        }
+    }
+
+    func toggle() {
+        if isConnected { stop() } else { start() }
+    }
+
+    func start() {
+        guard let server = selectedServer else {
+            errorMessage = "Please add a VLESS config first."
+            return
+        }
         errorMessage = nil
         do {
-            let configJSON = try VLESSParser.buildSingBoxConfig(from: vlessLink, localPort: 10808)
+            let configJSON = try VLESSParser.buildSingBoxConfig(from: server.rawURI, localPort: 10808)
             var err: NSError?
             guard let service = LibboxNewService(configJSON, platform, &err) else {
                 throw err ?? NSError(domain: "ChhaiVPN", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to create Libbox Service"])
@@ -57,21 +155,94 @@ class VPNManager: ObservableObject {
             try service.start()
             self.boxService = service
             self.isConnected = true
-            self.statusText = "Connected: 127.0.0.1:10808"
+            self.statusText = "Connected • 127.0.0.1:10808"
+            self.connectedSeconds = 0
+            self.uploadBytes = 0
+            self.downloadBytes = 0
+            appendLog("Started proxy for \(server.name) on 127.0.0.1:10808")
             startSilentAudioKeepAlive()
+            startStatsTimer()
         } catch {
             self.errorMessage = error.localizedDescription
             self.statusText = "Connection Failed"
             self.isConnected = false
+            appendLog("Error: \(error.localizedDescription)")
         }
     }
 
     func stop() {
+        statsTimer?.invalidate()
+        statsTimer = nil
         stopSilentAudioKeepAlive()
         try? boxService?.close()
         boxService = nil
         isConnected = false
         statusText = "Disconnected"
+        appendLog("Proxy stopped.")
+    }
+
+    func testAllPings() {
+        guard !servers.isEmpty else { return }
+        isTestingPing = true
+        for index in servers.indices {
+            let host = servers[index].address
+            let port = UInt16(servers[index].port)
+            let serverID = servers[index].id
+            measureTCPPing(host: host, port: port) { [weak self] ms in
+                DispatchQueue.main.async {
+                    if let idx = self?.servers.firstIndex(where: { $0.id == serverID }) {
+                        self?.servers[idx].pingMs = ms
+                    }
+                    self?.isTestingPing = false
+                }
+            }
+        }
+    }
+
+    private func measureTCPPing(host: String, port: UInt16, completion: @escaping (Int) -> Void) {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            completion(-1)
+            return
+        }
+        let start = Date()
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        var finished = false
+        connection.stateUpdateHandler = { state in
+            guard !finished else { return }
+            switch state {
+            case .ready:
+                finished = true
+                let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+                connection.cancel()
+                completion(max(1, elapsed))
+            case .failed(_):
+                finished = true
+                connection.cancel()
+                completion(-1)
+            default:
+                break
+            }
+        }
+        connection.start(queue: .global(qos: .userInitiated))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4.0) {
+            if !finished {
+                finished = true
+                connection.cancel()
+                completion(-1)
+            }
+        }
+    }
+
+    private func startStatsTimer() {
+        statsTimer?.invalidate()
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.isConnected else { return }
+            self.connectedSeconds += 1
+            if let status = try? self.boxService?.readStatus() {
+                self.uploadBytes = status.uplinkTotal
+                self.downloadBytes = status.downlinkTotal
+            }
+        }
     }
 
     private func startSilentAudioKeepAlive() {
@@ -86,7 +257,7 @@ class VPNManager: ObservableObject {
             audioPlayer?.prepareToPlay()
             audioPlayer?.play()
         } catch {
-            print("[KeepAlive] Audio Error: \(error.localizedDescription)")
+            appendLog("KeepAlive audio error: \(error.localizedDescription)")
         }
     }
 
