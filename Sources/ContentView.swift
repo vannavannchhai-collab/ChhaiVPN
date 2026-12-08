@@ -5,8 +5,9 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var showAddSheet = false
     @State private var newURIInput = ""
+    @State private var subInput = ""
     @State private var pulseAnimation = false
-    @State private var realIPInfo = "Not Tested"
+    @State private var realIPInfo = "Tap to Check"
     @State private var isCheckingIP = false
 
     let bgDark = Color(red: 0.05, green: 0.07, blue: 0.12)
@@ -27,21 +28,15 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             homeTab
-                .tabItem {
-                    Label("Home", systemImage: "power.circle.fill")
-                }
+                .tabItem { Label("Home", systemImage: "power.circle.fill") }
                 .tag(0)
 
             configsTab
-                .tabItem {
-                    Label("Configs", systemImage: "server.rack")
-                }
+                .tabItem { Label("Configs", systemImage: "server.rack") }
                 .tag(1)
 
             logsTab
-                .tabItem {
-                    Label("Logs", systemImage: "terminal.fill")
-                }
+                .tabItem { Label("Logs", systemImage: "terminal.fill") }
                 .tag(2)
         }
         .preferredColorScheme(.dark)
@@ -53,17 +48,17 @@ struct ContentView: View {
 
     var homeTab: some View {
         GeometryReader { geo in
-            let isCompactHeight = geo.size.height < 700
-            let buttonOuterSize = min(max(geo.size.width * 0.44, 145), min(geo.size.height * 0.26, 200))
-            let buttonInnerSize = buttonOuterSize * 0.84
-            let pulseSize = buttonOuterSize * 1.16
+            let isCompact = geo.size.height < 700
+            let buttonOuter = min(max(geo.size.width * 0.43, 145), min(geo.size.height * 0.25, 195))
+            let buttonInner = buttonOuter * 0.84
+            let pulseSize = buttonOuter * 1.16
 
             ZStack {
                 bgDark.ignoresSafeArea()
 
                 ScrollView(showsIndicators: false) {
-                    VStack(spacing: isCompactHeight ? 14 : 20) {
-                        // Header Bar
+                    VStack(spacing: isCompact ? 12 : 18) {
+                        // Top Header
                         HStack {
                             HStack(spacing: 8) {
                                 Image(systemName: "shield.lefthalf.filled")
@@ -72,21 +67,19 @@ struct ContentView: View {
                                 Text("ChhaiVPN")
                                     .font(.title2.bold())
                                     .foregroundColor(.white)
-                                    .lineLimit(1)
                             }
                             Spacer()
-                            Text("SING-BOX CORE")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(accentCyan.opacity(0.15))
-                                .foregroundColor(accentCyan)
-                                .cornerRadius(8)
+                            Picker("Mode", selection: $vpn.routingMode) {
+                                Text("Global").tag("Global")
+                                Text("Rule").tag("Rule")
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 130)
                         }
                         .padding(.horizontal)
                         .padding(.top, 8)
 
-                        // Traffic & Duration Card
+                        // Traffic & Timer Card
                         HStack(spacing: 0) {
                             statBox(title: "UPLOAD", value: formatBytes(vpn.uploadBytes), icon: "arrow.up", color: .orange)
                             Divider().background(Color.white.opacity(0.1)).frame(height: 34)
@@ -94,34 +87,33 @@ struct ContentView: View {
                             Divider().background(Color.white.opacity(0.1)).frame(height: 34)
                             statBox(title: "DOWNLOAD", value: formatBytes(vpn.downloadBytes), icon: "arrow.down", color: .green)
                         }
-                        .padding(.vertical, isCompactHeight ? 10 : 14)
+                        .padding(.vertical, isCompact ? 10 : 14)
                         .background(cardDark)
                         .cornerRadius(16)
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08), lineWidth: 1))
                         .padding(.horizontal)
 
-                        Spacer(minLength: isCompactHeight ? 8 : 16)
+                        Spacer(minLength: isCompact ? 6 : 12)
 
-                        // Responsive V2Box Power Button
+                        // V2Box Power Button
                         ZStack {
                             if vpn.isConnected {
                                 Circle()
-                                    .stroke(accentCyan.opacity(0.25), lineWidth: 2)
+                                    .stroke(accentCyan.opacity(0.28), lineWidth: 2)
                                     .frame(width: pulseSize, height: pulseSize)
                                     .scaleEffect(pulseAnimation ? 1.08 : 0.96)
-                                    .opacity(pulseAnimation ? 0.3 : 0.8)
-                                    .animation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: pulseAnimation)
+                                    .opacity(pulseAnimation ? 0.3 : 0.85)
+                                    .animation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true), value: pulseAnimation)
                             }
 
                             Circle()
                                 .fill(cardDark)
-                                .frame(width: buttonOuterSize, height: buttonOuterSize)
+                                .frame(width: buttonOuter, height: buttonOuter)
                                 .shadow(color: vpn.isConnected ? accentCyan.opacity(0.45) : Color.black.opacity(0.4), radius: 20)
 
                             Button(action: {
                                 vpn.toggle()
-                                pulseAnimation = vpn.isConnected
-                                if !vpn.isConnected { realIPInfo = "Not Tested" }
+                                pulseAnimation = true
                             }) {
                                 ZStack {
                                     Circle()
@@ -132,14 +124,14 @@ struct ContentView: View {
                                                 endPoint: .bottomTrailing
                                             )
                                         )
-                                        .frame(width: buttonInnerSize, height: buttonInnerSize)
+                                        .frame(width: buttonInner, height: buttonInner)
 
                                     VStack(spacing: 6) {
                                         Image(systemName: "power")
-                                            .font(.system(size: buttonInnerSize * 0.28, weight: .bold))
+                                            .font(.system(size: buttonInner * 0.28, weight: .bold))
                                             .foregroundColor(vpn.isConnected ? .white : accentCyan)
-                                        Text(vpn.isConnected ? "CONNECTED" : "CONNECT")
-                                            .font(.system(size: max(10, buttonInnerSize * 0.08), weight: .bold))
+                                        Text(vpn.isConnected ? "CONNECTED" : (vpn.isConnecting ? "STARTING" : "CONNECT"))
+                                            .font(.system(size: max(10, buttonInner * 0.08), weight: .bold))
                                             .tracking(1.1)
                                             .foregroundColor(vpn.isConnected ? .white : .gray)
                                     }
@@ -147,31 +139,26 @@ struct ContentView: View {
                             }
                         }
                         .frame(height: pulseSize)
-                        .onAppear { pulseAnimation = vpn.isConnected }
+                        .onAppear { pulseAnimation = true }
 
                         VStack(spacing: 8) {
                             Text(vpn.statusText)
                                 .font(.subheadline.monospaced())
                                 .foregroundColor(vpn.isConnected ? .green : .gray)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
 
-                            if vpn.isConnected {
-                                Button(action: { checkRealProxyIP() }) {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "globe")
-                                        Text(isCheckingIP ? "Checking Proxy IP..." : "Real IP: \(realIPInfo)")
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
-                                    }
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(cardDark)
-                                    .foregroundColor(accentCyan)
-                                    .cornerRadius(20)
-                                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(accentCyan.opacity(0.4), lineWidth: 1))
+                            Button(action: { checkDirectPublicIP() }) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "globe")
+                                    Text(isCheckingIP ? "Checking IP..." : "IP: \(realIPInfo)")
+                                        .lineLimit(1)
                                 }
+                                .font(.caption.bold())
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(cardDark)
+                                .foregroundColor(accentCyan)
+                                .cornerRadius(20)
+                                .overlay(RoundedRectangle(cornerRadius: 20).stroke(accentCyan.opacity(0.35), lineWidth: 1))
                             }
 
                             if let err = vpn.errorMessage {
@@ -183,12 +170,12 @@ struct ContentView: View {
                             }
                         }
 
-                        Spacer(minLength: isCompactHeight ? 8 : 16)
+                        Spacer(minLength: isCompact ? 6 : 12)
 
-                        // Active Server Selector Card
+                        // Active Node Selector
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("ACTIVE NODE")
+                                Text("ACTIVE NODE (\(vpn.servers.count))")
                                     .font(.caption2.bold())
                                     .foregroundColor(.gray)
                                 Spacer()
@@ -226,7 +213,6 @@ struct ContentView: View {
                                         }
 
                                         Spacer(minLength: 4)
-
                                         pingBadge(ms: active.pingMs)
                                         Image(systemName: "chevron.right")
                                             .font(.caption)
@@ -238,10 +224,14 @@ struct ContentView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(accentCyan.opacity(0.3), lineWidth: 1))
                                 }
                             } else {
-                                Button(action: { showAddSheet = true }) {
+                                Button(action: {
+                                    subInput = vpn.subscriptionURL
+                                    newURIInput = ""
+                                    showAddSheet = true
+                                }) {
                                     HStack {
                                         Image(systemName: "plus.circle.fill")
-                                        Text("Add VLESS Config")
+                                        Text("Add VLESS or Subscription")
                                             .fontWeight(.semibold)
                                     }
                                     .frame(maxWidth: .infinity)
@@ -273,13 +263,13 @@ struct ContentView: View {
                         Image(systemName: "tray")
                             .font(.system(size: 44))
                             .foregroundColor(.gray)
-                        Text("No VLESS Configs Yet")
+                        Text("No Configs Yet")
                             .font(.headline)
                             .foregroundColor(.white)
-                        Button("Import from Clipboard") {
-                            if let clip = UIPasteboard.general.string {
-                                _ = vpn.addServer(uri: clip)
-                            }
+                        Button("Add VLESS / Subscription") {
+                            subInput = vpn.subscriptionURL
+                            newURIInput = ""
+                            showAddSheet = true
                         }
                         .padding(.horizontal, 18)
                         .padding(.vertical, 10)
@@ -287,7 +277,6 @@ struct ContentView: View {
                         .foregroundColor(.white)
                         .cornerRadius(10)
                     }
-                    .padding()
                 } else {
                     List {
                         ForEach(vpn.servers) { server in
@@ -305,7 +294,7 @@ struct ContentView: View {
                                             .font(.subheadline.bold())
                                             .foregroundColor(.white)
                                             .lineLimit(1)
-                                        Text("\(server.protocolType) • \(server.network) • \(server.security)")
+                                        Text("\(server.groupName) • \(server.network) • \(server.security)")
                                             .font(.caption2)
                                             .foregroundColor(.gray)
                                             .lineLimit(1)
@@ -322,19 +311,21 @@ struct ContentView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .navigationTitle("VLESS Configs")
+            .navigationTitle("Configs")
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if !vpn.subscriptionURL.isEmpty {
+                        Button(action: { vpn.updateSubscription(urlString: vpn.subscriptionURL) }) {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
                     Button(action: { vpn.testAllPings() }) {
                         Image(systemName: "speedometer")
                     }
                     Button(action: {
-                        if let clip = UIPasteboard.general.string, clip.lowercased().contains("vless://") {
-                            _ = vpn.addServer(uri: clip)
-                        } else {
-                            newURIInput = ""
-                            showAddSheet = true
-                        }
+                        subInput = vpn.subscriptionURL
+                        newURIInput = ""
+                        showAddSheet = true
                     }) {
                         Image(systemName: "plus")
                     }
@@ -359,10 +350,10 @@ struct ContentView: View {
                     .padding()
                 }
             }
-            .navigationTitle("Core Logs")
+            .navigationTitle("Tunnel Logs")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Clear") { vpn.logs.removeAll() }
+                    Button("Refresh") { vpn.refreshTunnelLogs() }
                 }
             }
         }
@@ -373,11 +364,38 @@ struct ContentView: View {
             ZStack {
                 bgDark.ignoresSafeArea()
                 ScrollView {
-                    VStack(spacing: 16) {
-                        Text("Paste one or multiple vless:// links below:")
-                            .font(.subheadline)
-                            .foregroundColor(.gray)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("1. Subscription URL (Auto-fetch multiple nodes):")
+                            .font(.caption.bold())
+                            .foregroundColor(accentCyan)
+
+                        HStack {
+                            TextField("https://your-sub-link...", text: $subInput)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13, design: .monospaced))
+                                .padding(10)
+                                .background(cardDark)
+                                .cornerRadius(10)
+
+                            Button(action: {
+                                vpn.updateSubscription(urlString: subInput)
+                                showAddSheet = false
+                            }) {
+                                Text(vpn.isUpdatingSub ? "..." : "Fetch")
+                                    .bold()
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(accentBlue)
+                                    .foregroundColor(.white)
+                                    .cornerRadius(10)
+                            }
+                        }
+
+                        Divider().background(Color.white.opacity(0.15))
+
+                        Text("2. Or Paste VLESS Links (One or multiple lines):")
+                            .font(.caption.bold())
+                            .foregroundColor(accentCyan)
 
                         TextEditor(text: $newURIInput)
                             .font(.system(size: 13, design: .monospaced))
@@ -385,15 +403,19 @@ struct ContentView: View {
                             .scrollContentBackground(.hidden)
                             .background(cardDark)
                             .cornerRadius(12)
-                            .frame(minHeight: 150, maxHeight: 220)
+                            .frame(minHeight: 140, maxHeight: 200)
 
                         HStack(spacing: 12) {
                             Button(action: {
                                 if let clip = UIPasteboard.general.string {
-                                    newURIInput = clip
+                                    if clip.lowercased().hasPrefix("http") {
+                                        subInput = clip
+                                    } else {
+                                        newURIInput = clip
+                                    }
                                 }
                             }) {
-                                Label("Paste", systemImage: "doc.on.clipboard")
+                                Label("Paste Clipboard", systemImage: "doc.on.clipboard")
                                     .frame(maxWidth: .infinity)
                                     .padding()
                                     .background(cardDark)
@@ -402,11 +424,11 @@ struct ContentView: View {
                             }
 
                             Button(action: {
-                                if vpn.addServer(uri: newURIInput) {
+                                if vpn.addServers(from: newURIInput) {
                                     showAddSheet = false
                                 }
                             }) {
-                                Text("Save Config")
+                                Text("Save Nodes")
                                     .bold()
                                     .frame(maxWidth: .infinity)
                                     .padding()
@@ -419,7 +441,7 @@ struct ContentView: View {
                     .padding()
                 }
             }
-            .navigationTitle("Add VLESS URI")
+            .navigationTitle("Import Configs")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -438,7 +460,6 @@ struct ContentView: View {
                 Text(title)
                     .font(.caption2.bold())
                     .foregroundColor(.gray)
-                    .lineLimit(1)
             }
             Text(value)
                 .font(.subheadline.bold().monospacedDigit())
@@ -454,18 +475,14 @@ struct ContentView: View {
         Group {
             if let ms = ms {
                 if ms < 0 {
-                    Text("Timeout")
-                        .font(.caption2.bold())
-                        .foregroundColor(.red)
+                    Text("Timeout").font(.caption2.bold()).foregroundColor(.red)
                 } else {
                     Text("\(ms) ms")
                         .font(.caption2.bold().monospacedDigit())
                         .foregroundColor(ms < 250 ? .green : (ms < 600 ? .yellow : .orange))
                 }
             } else {
-                Text("-- ms")
-                    .font(.caption2)
-                    .foregroundColor(.gray)
+                Text("-- ms").font(.caption2).foregroundColor(.gray)
             }
         }
         .fixedSize()
@@ -485,20 +502,10 @@ struct ContentView: View {
         return formatter.string(fromByteCount: bytes)
     }
 
-    func checkRealProxyIP() {
+    func checkDirectPublicIP() {
         isCheckingIP = true
-        let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = [
-            kCFNetworkProxiesHTTPEnable as String: true,
-            kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
-            kCFNetworkProxiesHTTPPort as String: 10808,
-            "HTTPSEnable": true,
-            "HTTPSProxy": "127.0.0.1",
-            "HTTPSPort": 10808
-        ]
-        let session = URLSession(configuration: config)
         guard let url = URL(string: "http://ip-api.com/json/?fields=query,countryCode") else { return }
-        session.dataTask(with: url) { data, _, _ in
+        URLSession.shared.dataTask(with: url) { data, _, _ in
             DispatchQueue.main.async {
                 isCheckingIP = false
                 if let data = data,
@@ -507,7 +514,7 @@ struct ContentView: View {
                    let cc = json["countryCode"] as? String {
                     realIPInfo = "\(ip) (\(cc))"
                 } else {
-                    realIPInfo = "Proxy Timeout"
+                    realIPInfo = "Check Failed"
                 }
             }
         }.resume()
