@@ -238,10 +238,6 @@ class VPNManager: ObservableObject {
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self, self.isConnected else { return }
             self.connectedSeconds += 1
-            if let status = try? self.boxService?.readStatus() {
-                self.uploadBytes = status.uplinkTotal
-                self.downloadBytes = status.downlinkTotal
-            }
         }
     }
 
