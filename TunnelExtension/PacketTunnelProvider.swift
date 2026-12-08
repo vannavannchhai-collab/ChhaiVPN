@@ -41,7 +41,7 @@ class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
             var buf = [CChar](repeating: 0, count: Int(IFNAMSIZ))
             for fd: Int32 in 0...1024 {
                 var len = socklen_t(buf.count)
-                if getsockopt(fd, 2 /* SYSPROTO_CONTROL */, 2 /* UTUN_OPT_IFNAME */, &buf, &len) == 0 {
+                if getsockopt(fd, 2, 2, &buf, &len) == 0 {
                     ret0_?.pointee = fd
                     break
                 }
@@ -85,7 +85,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         LibboxSetup(baseDir, workDir, NSTemporaryDirectory(), false)
 
         guard let configJSON = sharedDefaults?.string(forKey: "active_singbox_config"), !configJSON.isEmpty else {
-            completionHandler(NSError(domain: "ChhaiVPN", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active VPN config found in App Group"]))
+            completionHandler(NSError(domain: "ChhaiVPN", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active VPN config in App Group"]))
             return
         }
 
@@ -102,7 +102,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             try service.start()
             self.boxService = service
-            appendSharedLog("Real VPN Tunnel started successfully.")
+            appendSharedLog("System VPN Tunnel Active (4G/Wi-Fi).")
             completionHandler(nil)
         } catch {
             appendSharedLog("Tunnel error: \(error.localizedDescription)")
@@ -113,7 +113,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         try? boxService?.close()
         boxService = nil
-        appendSharedLog("Real VPN Tunnel stopped.")
+        appendSharedLog("System VPN Tunnel Stopped.")
         completionHandler()
     }
 
