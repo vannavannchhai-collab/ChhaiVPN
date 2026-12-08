@@ -46,7 +46,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            clean build 2>&1 | tee build.log || (grep -B 1 -A 2 "error:" build.log && exit 1)
+            clean build 2>&1 | tee build.log || (grep -E "VPNManager.swift:|note: protocol requires" build.log && exit 1)
 
       - name: Package into Unsigned .ipa
         run: |
