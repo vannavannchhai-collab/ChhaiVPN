@@ -1,4 +1,6 @@
+import Foundation
 import NetworkExtension
+import Darwin
 import Libbox
 
 class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
@@ -15,7 +17,8 @@ class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
         }
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.mtu = NSNumber(value: options.getMTU())
+        let mtuVal = options.getMTU() > 0 ? options.getMTU() : 4096
+        settings.mtu = NSNumber(value: mtuVal)
 
         let ipv4 = NEIPv4Settings(addresses: ["172.19.0.1"], subnetMasks: ["255.255.255.252"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
@@ -35,18 +38,35 @@ class TunnelPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
 
         if let err = setError { throw err }
 
-        if let fd = provider.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32 {
-            ret0_?.pointee = fd
-        } else {
-            var buf = [CChar](repeating: 0, count: Int(IFNAMSIZ))
-            for fd: Int32 in 0...1024 {
-                var len = socklen_t(buf.count)
-                if getsockopt(fd, 2, 2, &buf, &len) == 0 {
-                    ret0_?.pointee = fd
-                    break
-                }
+        // Find active utun kernel control socket descriptor reliably on iOS 16-18+
+        var foundFD: Int32 = -1
+        var ctlInfo = ctl_info()
+        withUnsafeMutablePointer(to: &ctlInfo.ctl_name) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: ctlInfo.ctl_name)) { cstr in
+                strcpy(cstr, "com.apple.net.utun_control")
             }
         }
+
+        for fd: Int32 in 3...4096 {
+            var addr = sockaddr_ctl()
+            var len = socklen_t(MemoryLayout<sockaddr_ctl>.size)
+            let res = withUnsafeMutablePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    getpeername(fd, sa, &len)
+                }
+            }
+            if res == 0 && addr.sc_family == AF_SYSTEM {
+                foundFD = fd
+                break
+            }
+        }
+
+        if foundFD < 0 {
+            throw NSError(domain: "ChhaiVPN", code: 11, userInfo: [NSLocalizedDescriptionKey: "Failed to locate utun file descriptor"])
+        }
+
+        writeLogCallback?("Opened utun interface fd=\(foundFD)")
+        ret0_?.pointee = dup(foundFD)
     }
 
     func usePlatformAutoDetectControl() -> Bool { return false }
@@ -85,7 +105,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         LibboxSetup(baseDir, workDir, NSTemporaryDirectory(), false)
 
         guard let configJSON = sharedDefaults?.string(forKey: "active_singbox_config"), !configJSON.isEmpty else {
-            completionHandler(NSError(domain: "ChhaiVPN", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active VPN config in App Group"]))
+            let err = NSError(domain: "ChhaiVPN", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing active_singbox_config in App Group"])
+            appendSharedLog("Error: \(err.localizedDescription)")
+            completionHandler(err)
             return
         }
 
@@ -102,10 +124,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             try service.start()
             self.boxService = service
-            appendSharedLog("System VPN Tunnel Active (4G/Wi-Fi).")
+            appendSharedLog("System VPN Connected (4G/Wi-Fi Active)")
             completionHandler(nil)
         } catch {
-            appendSharedLog("Tunnel error: \(error.localizedDescription)")
+            appendSharedLog("Start Tunnel Failed: \(error.localizedDescription)")
             completionHandler(error)
         }
     }
@@ -113,7 +135,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         try? boxService?.close()
         boxService = nil
-        appendSharedLog("System VPN Tunnel Stopped.")
+        appendSharedLog("System VPN Disconnected.")
         completionHandler()
     }
 
@@ -123,7 +145,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let df = DateFormatter()
         df.dateFormat = "HH:mm:ss"
         logs.append("[\(df.string(from: Date()))] \(line)")
-        if logs.count > 100 { logs.removeFirst(logs.count - 100) }
+        if logs.count > 120 { logs.removeFirst(logs.count - 120) }
         defaults?.set(logs, forKey: "tunnel_logs")
+        defaults?.synchronize()
     }
 }
