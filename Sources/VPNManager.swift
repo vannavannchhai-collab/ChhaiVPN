@@ -8,11 +8,13 @@ class SimplePlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
     func autoDetectControl(_ fd: Int32) throws {}
     func findConnectionOwner(_ ipProtocol: Int32, sourceAddress: String?, sourcePort: Int32, destinationAddress: String?, destinationPort: Int32, ret0_: UnsafeMutablePointer<Int32>?) throws {}
     func packageName(byUid uid: Int32, error: NSErrorPointer) -> String { return "" }
-    func uid(byPackageName packageName: String?, ret0_: UnsafeMutablePointer<Int32>?, error: NSErrorPointer) -> Bool { return false }
+    func uid(byPackageName packageName: String?, ret0_: UnsafeMutablePointer<Int32>?) throws {}
     func useProcFS() -> Bool { return false }
     func writeLog(_ message: String?) { if let msg = message { print("[Libbox] \(msg)") } }
+    func usePlatformDefaultInterfaceMonitor() -> Bool { return false }
     func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
     func closeDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
+    func useGetter() -> Bool { return false }
     func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol { throw NSError(domain: "Libbox", code: 0) }
     func underNetworkExtension() -> Bool { return false }
     func includeAllNetworks() -> Bool { return false }
