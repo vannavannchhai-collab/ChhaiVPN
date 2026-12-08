@@ -20,6 +20,7 @@ class SimplePlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
     func readWIFIState() -> LibboxWIFIState? { return nil }
     func send(_ notification: LibboxNotification?) throws {}
     func systemCertificates() -> LibboxStringIteratorProtocol? { return nil }
+    func localDNSTransport() -> LibboxLocalDNSTransportProtocol? { return nil }
 }
 
 class VPNManager: ObservableObject {
@@ -36,7 +37,15 @@ class VPNManager: ObservableObject {
         let workDir = baseDir + "/sing-box"
         let tempDir = NSTemporaryDirectory()
         try? FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
-        LibboxSetup(baseDir, workDir, tempDir, false)
+
+        if let options = LibboxSetupOptions() {
+            options.basePath = baseDir
+            options.workingPath = workDir
+            options.tempPath = tempDir
+            options.fixAndroidStack = false
+            var err: NSError?
+            LibboxSetup(options, &err)
+        }
     }
 
     func toggle(vlessLink: String) {
