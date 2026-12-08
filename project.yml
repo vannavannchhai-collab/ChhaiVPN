@@ -4,14 +4,19 @@ options:
   deploymentTarget:
     iOS: "16.0"
 
+packages:
+  SingBoxLibbox:
+    url: https://github.com/SagerNet/sing-box
+    from: "1.10.0"
+
 targets:
   ChhaiVPN:
     type: application
     platform: iOS
     sources: [Sources]
     dependencies:
-      - framework: Frameworks/Libbox.xcframework
-        embed: true
+      - package: SingBoxLibbox
+        product: Libbox
     info:
       path: Info.plist
     settings:
