@@ -12,6 +12,17 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Download Libbox.xcframework
+        run: |
+          mkdir -p Frameworks
+          ASSET_URL=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases | grep -o '"browser_download_url": "[^"]*Libbox[^"]*ios[^"]*\.zip"' | head -n 1 | cut -d '"' -f 4)
+          echo "Downloading from: $ASSET_URL"
+          curl -fL -o Libbox.zip "$ASSET_URL"
+          unzip -q Libbox.zip -d temp_libbox
+          XC_PATH=$(find temp_libbox -name "Libbox.xcframework" -type d | head -n 1)
+          cp -r "$XC_PATH" Frameworks/
+          rm -rf Libbox.zip temp_libbox
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
