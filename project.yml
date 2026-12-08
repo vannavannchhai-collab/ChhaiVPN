@@ -15,6 +15,13 @@ targets:
     sources:
       - Sources
       - Assets.xcassets
+    entitlements:
+      path: ChhaiVPN.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.chhaivpn.app
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
     settings:
       base:
         INFOPLIST_FILE: Info.plist
@@ -22,6 +29,32 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.chhaivpn.app
+        FRAMEWORK_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/Frameworks
+    dependencies:
+      - framework: Frameworks/Libbox.xcframework
+        embed: false
+      - target: ChhaiVPNTunnel
+        embed: true
+
+  ChhaiVPNTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - TunnelExtension
+      - Sources/VLESSParser.swift
+    entitlements:
+      path: TunnelExtension/ChhaiVPNTunnel.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.chhaivpn.app
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    settings:
+      base:
+        INFOPLIST_FILE: TunnelExtension/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.chhaivpn.app.tunnel
         FRAMEWORK_SEARCH_PATHS:
           - $(inherited)
           - $(PROJECT_DIR)/Frameworks
