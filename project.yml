@@ -11,7 +11,7 @@ targets:
     sources: [Sources]
     dependencies:
       - framework: Frameworks/Libbox.xcframework
-        embed: true
+        embed: false
     info:
       path: Info.plist
     settings:
