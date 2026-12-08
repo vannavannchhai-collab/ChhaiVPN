@@ -66,7 +66,7 @@ struct VLESSParser {
         )
     }
 
-    static func buildTunSingBoxConfig(from uri: String, routingMode: String = "Global") throws -> String {
+    static func buildSingBoxConfig(from uri: String, routingMode: String = "Global", useTun: Bool = true) throws -> String {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.lowercased().hasPrefix("vless://"),
               let url = URL(string: trimmed),
@@ -129,6 +129,28 @@ struct VLESSParser {
             ]
         }
 
+        var inbounds: [[String: Any]] = [
+            [
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "127.0.0.1",
+                "listen_port": 10808
+            ]
+        ]
+
+        if useTun {
+            inbounds.insert([
+                "type": "tun",
+                "tag": "tun-in",
+                "inet4_address": "172.19.0.1/30",
+                "mtu": 4096,
+                "auto_route": true,
+                "strict_route": true,
+                "stack": "gvisor",
+                "sniff": true
+            ], at: 0)
+        }
+
         var rules: [[String: Any]] = [
             ["protocol": "dns", "outbound": "dns-out"],
             ["ip_is_private": true, "outbound": "direct"]
@@ -149,23 +171,7 @@ struct VLESSParser {
                 ],
                 "final": "remote-dns"
             ],
-            "inbounds": [
-                [
-                    "type": "tun",
-                    "tag": "tun-in",
-                    "inet4_address": "172.19.0.1/30",
-                    "mtu": 4096,
-                    "auto_route": true,
-                    "strict_route": true,
-                    "sniff": true
-                ],
-                [
-                    "type": "mixed",
-                    "tag": "mixed-in",
-                    "listen": "127.0.0.1",
-                    "listen_port": 10808
-                ]
-            ],
+            "inbounds": inbounds,
             "outbounds": [
                 outbound,
                 ["type": "direct", "tag": "direct"],
