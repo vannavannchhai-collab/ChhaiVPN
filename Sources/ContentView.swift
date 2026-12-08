@@ -504,17 +504,28 @@ struct ContentView: View {
 
     func checkDirectPublicIP() {
         isCheckingIP = true
-        guard let url = URL(string: "http://ip-api.com/json/?fields=query,countryCode") else { return }
-        URLSession.shared.dataTask(with: url) { data, _, _ in
+        let config = URLSessionConfiguration.ephemeral
+        if vpn.isConnected {
+            config.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPPort as String: 10808,
+                "HTTPSEnable": true,
+                "HTTPSProxy": "127.0.0.1",
+                "HTTPSPort": 10808
+            ]
+        }
+        let session = URLSession(configuration: config)
+        guard let url = URL(string: "https://api.ipify.org?format=json") else { return }
+        session.dataTask(with: url) { data, _, _ in
             DispatchQueue.main.async {
                 isCheckingIP = false
                 if let data = data,
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let ip = json["query"] as? String,
-                   let cc = json["countryCode"] as? String {
-                    realIPInfo = "\(ip) (\(cc))"
+                   let ip = json["ip"] as? String {
+                    realIPInfo = ip
                 } else {
-                    realIPInfo = "Check Failed"
+                    realIPInfo = "Timeout"
                 }
             }
         }.resume()
