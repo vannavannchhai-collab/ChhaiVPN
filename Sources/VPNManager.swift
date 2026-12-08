@@ -37,15 +37,7 @@ class VPNManager: ObservableObject {
         let workDir = baseDir + "/sing-box"
         let tempDir = NSTemporaryDirectory()
         try? FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
-
-        if let options = LibboxSetupOptions() {
-            options.basePath = baseDir
-            options.workingPath = workDir
-            options.tempPath = tempDir
-            options.fixAndroidStack = false
-            var err: NSError?
-            LibboxSetup(options, &err)
-        }
+        LibboxSetup(baseDir, workDir, tempDir, false)
     }
 
     func toggle(vlessLink: String) {
