@@ -29,6 +29,57 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/Frameworks"
           cp -a Libbox.xcframework "$GITHUB_WORKSPACE/Frameworks/"
 
+      - name: Auto-Patch VPNManager.swift Protocol Methods
+        run: |
+          python3 - << 'PY'
+          import glob, re
+
+          headers = glob.glob("Frameworks/Libbox.xcframework/ios-arm64/**/Libbox.objc.h", recursive=True)
+          with open(headers[0], "r") as f:
+              text = f.read()
+
+          m = re.search(r"@protocol LibboxPlatformInterface(.*?)@end", text, re.S)
+          proto_block = m.group(1) if m else ""
+
+          objc_methods = []
+          for line in proto_block.splitlines():
+              line = line.strip()
+              if line.startswith("- ("):
+                  objc_methods.append(line)
+
+          print("=== Objective-C Protocol Methods Found ===")
+          for om in objc_methods:
+              print(om)
+
+          # បន្ថែម Stub សម្រាប់ Method ថ្មីៗដែលអាចខ្វះក្នុង v1.10.3
+          with open("Sources/VPNManager.swift", "r") as f:
+              swift_code = f.read()
+
+          extra_stubs = []
+          if "readWIFIState" in proto_block and "LibboxWIFIState" in proto_block:
+              pass
+          if "send:" in proto_block:
+              swift_code = swift_code.replace(
+                  "func send(_ notification: LibboxNotification?) throws {}",
+                  "func send(_ notification: LibboxNotification?) throws {}"
+              )
+          if "underNetworkExtension" not in proto_block:
+              swift_code = swift_code.replace("func underNetworkExtension() -> Bool { return false }", "")
+          if "includeAllNetworks" not in proto_block:
+              swift_code = swift_code.replace("func includeAllNetworks() -> Bool { return false }", "")
+          if "clearDNSCache" not in proto_block:
+              swift_code = swift_code.replace("func clearDNSCache() {}", "")
+          if "readWIFIState" not in proto_block:
+              swift_code = swift_code.replace("func readWIFIState() -> LibboxWIFIState? { return nil }", "")
+          if "systemCertificates" not in proto_block:
+              swift_code = swift_code.replace("func systemCertificates() -> LibboxStringIteratorProtocol? { return nil }", "")
+          if "localDNSTransport" not in proto_block:
+              swift_code = swift_code.replace("func localDNSTransport() -> LibboxLocalDNSTransportProtocol? { return nil }", "")
+
+          with open("Sources/VPNManager.swift", "w") as f:
+              f.write(swift_code)
+          PY
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -46,7 +97,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            clean build 2>&1 | tee build.log || (grep -E "error:" build.log && exit 1)
+            clean build 2>&1 | tee build.log || (grep -E "error:|note:" build.log && exit 1)
 
       - name: Package into Unsigned .ipa
         run: |
