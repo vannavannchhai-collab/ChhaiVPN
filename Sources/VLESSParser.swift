@@ -66,7 +66,7 @@ struct VLESSParser {
         )
     }
 
-    static func buildLocalSingBoxConfig(from uri: String, routingMode: String = "Global", localPort: Int = 10808) throws -> String {
+    static func buildTunSingBoxConfig(from uri: String, routingMode: String = "Global") throws -> String {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.lowercased().hasPrefix("vless://"),
               let url = URL(string: trimmed),
@@ -130,6 +130,7 @@ struct VLESSParser {
         }
 
         var rules: [[String: Any]] = [
+            ["protocol": "dns", "outbound": "dns-out"],
             ["ip_is_private": true, "outbound": "direct"]
         ]
         if routingMode == "Rule" {
@@ -138,19 +139,40 @@ struct VLESSParser {
 
         let config: [String: Any] = [
             "log": ["level": "info"],
+            "dns": [
+                "servers": [
+                    ["tag": "remote-dns", "address": "https://1.1.1.1/dns-query", "detour": "proxy"],
+                    ["tag": "local-dns", "address": "1.1.1.1", "detour": "direct"]
+                ],
+                "rules": [
+                    ["outbound": "any", "server": "local-dns"]
+                ],
+                "final": "remote-dns"
+            ],
             "inbounds": [
+                [
+                    "type": "tun",
+                    "tag": "tun-in",
+                    "inet4_address": "172.19.0.1/30",
+                    "mtu": 4096,
+                    "auto_route": true,
+                    "strict_route": true,
+                    "sniff": true
+                ],
                 [
                     "type": "mixed",
                     "tag": "mixed-in",
                     "listen": "127.0.0.1",
-                    "listen_port": localPort
+                    "listen_port": 10808
                 ]
             ],
             "outbounds": [
                 outbound,
-                ["type": "direct", "tag": "direct"]
+                ["type": "direct", "tag": "direct"],
+                ["type": "dns", "tag": "dns-out"]
             ],
             "route": [
+                "auto_detect_interface": true,
                 "rules": rules,
                 "final": "proxy"
             ]
