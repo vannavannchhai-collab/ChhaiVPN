@@ -6,6 +6,8 @@ struct ContentView: View {
     @State private var showAddSheet = false
     @State private var newURIInput = ""
     @State private var pulseAnimation = false
+    @State private var realIPInfo = "Not Tested"
+    @State private var isCheckingIP = false
 
     let bgDark = Color(red: 0.05, green: 0.07, blue: 0.12)
     let cardDark = Color(red: 0.09, green: 0.12, blue: 0.20)
@@ -130,6 +132,22 @@ struct ContentView: View {
                 Text(vpn.statusText)
                     .font(.subheadline.monospaced())
                     .foregroundColor(vpn.isConnected ? .green : .gray)
+
+                if vpn.isConnected {
+                    Button(action: { checkRealProxyIP() }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "globe")
+                            Text(isCheckingIP ? "Checking Proxy IP..." : "Real IP: \(realIPInfo)")
+                        }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(cardDark)
+                        .foregroundColor(accentCyan)
+                        .cornerRadius(20)
+                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(accentCyan.opacity(0.4), lineWidth: 1))
+                    }
+                }
 
                 if let err = vpn.errorMessage {
                     Text(err)
@@ -424,5 +442,33 @@ struct ContentView: View {
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
         formatter.countStyle = .file
         return formatter.string(fromByteCount: bytes)
+    }
+
+    func checkRealProxyIP() {
+        isCheckingIP = true
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [
+            kCFNetworkProxiesHTTPEnable as String: true,
+            kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPPort as String: 10808,
+            "HTTPSEnable": true,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": 10808
+        ]
+        let session = URLSession(configuration: config)
+        guard let url = URL(string: "http://ip-api.com/json/?fields=query,countryCode") else { return }
+        session.dataTask(with: url) { data, _, error in
+            DispatchQueue.main.async {
+                isCheckingIP = false
+                if let data = data,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let ip = json["query"] as? String,
+                   let cc = json["countryCode"] as? String {
+                    realIPInfo = "\(ip) (\(cc))"
+                } else {
+                    realIPInfo = "Proxy Timeout"
+                }
+            }
+        }.resume()
     }
 }
