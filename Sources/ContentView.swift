@@ -49,7 +49,7 @@ struct ContentView: View {
     var homeTab: some View {
         GeometryReader { geo in
             let isCompact = geo.size.height < 700
-            let buttonOuter = min(max(geo.size.width * 0.43, 145), min(geo.size.height * 0.25, 195))
+            let buttonOuter = min(max(geo.size.width * 0.42, 145), min(geo.size.height * 0.24, 190))
             let buttonInner = buttonOuter * 0.84
             let pulseSize = buttonOuter * 1.16
 
@@ -57,7 +57,7 @@ struct ContentView: View {
                 bgDark.ignoresSafeArea()
 
                 ScrollView(showsIndicators: false) {
-                    VStack(spacing: isCompact ? 12 : 18) {
+                    VStack(spacing: isCompact ? 12 : 16) {
                         // Top Header
                         HStack {
                             HStack(spacing: 8) {
@@ -74,10 +74,19 @@ struct ContentView: View {
                                 Text("Rule").tag("Rule")
                             }
                             .pickerStyle(.segmented)
-                            .frame(width: 130)
+                            .frame(width: 125)
                         }
                         .padding(.horizontal)
                         .padding(.top, 8)
+
+                        // Engine Mode Switcher (System VPN 4G/Wi-Fi vs Local Proxy)
+                        Picker("Engine", selection: $vpn.engineMode) {
+                            Text("System VPN (4G/Wi-Fi)").tag("SystemVPN")
+                            Text("Local Proxy (10808)").tag("LocalProxy")
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal)
+                        .disabled(vpn.isConnected || vpn.isConnecting)
 
                         // Traffic & Timer Card
                         HStack(spacing: 0) {
@@ -87,15 +96,15 @@ struct ContentView: View {
                             Divider().background(Color.white.opacity(0.1)).frame(height: 34)
                             statBox(title: "DOWNLOAD", value: formatBytes(vpn.downloadBytes), icon: "arrow.down", color: .green)
                         }
-                        .padding(.vertical, isCompact ? 10 : 14)
+                        .padding(.vertical, isCompact ? 10 : 13)
                         .background(cardDark)
                         .cornerRadius(16)
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08), lineWidth: 1))
                         .padding(.horizontal)
 
-                        Spacer(minLength: isCompact ? 6 : 12)
+                        Spacer(minLength: isCompact ? 4 : 8)
 
-                        // V2Box Power Button
+                        // Power Button
                         ZStack {
                             if vpn.isConnected {
                                 Circle()
@@ -170,7 +179,7 @@ struct ContentView: View {
                             }
                         }
 
-                        Spacer(minLength: isCompact ? 6 : 12)
+                        Spacer(minLength: isCompact ? 4 : 8)
 
                         // Active Node Selector
                         VStack(alignment: .leading, spacing: 10) {
@@ -257,7 +266,6 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 bgDark.ignoresSafeArea()
-
                 if vpn.servers.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "tray")
@@ -365,7 +373,7 @@ struct ContentView: View {
                 bgDark.ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("1. Subscription URL (Auto-fetch multiple nodes):")
+                        Text("1. Subscription URL:")
                             .font(.caption.bold())
                             .foregroundColor(accentCyan)
 
@@ -393,7 +401,7 @@ struct ContentView: View {
 
                         Divider().background(Color.white.opacity(0.15))
 
-                        Text("2. Or Paste VLESS Links (One or multiple lines):")
+                        Text("2. Or Paste VLESS Links:")
                             .font(.caption.bold())
                             .foregroundColor(accentCyan)
 
@@ -504,8 +512,20 @@ struct ContentView: View {
 
     func checkDirectPublicIP() {
         isCheckingIP = true
+        let config = URLSessionConfiguration.ephemeral
+        if vpn.isConnected && vpn.engineMode == "LocalProxy" {
+            config.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPPort as String: 10808,
+                "HTTPSEnable": true,
+                "HTTPSProxy": "127.0.0.1",
+                "HTTPSPort": 10808
+            ]
+        }
+        let session = URLSession(configuration: config)
         guard let url = URL(string: "https://api.ipify.org?format=json") else { return }
-        URLSession.shared.dataTask(with: url) { data, _, _ in
+        session.dataTask(with: url) { data, _, _ in
             DispatchQueue.main.async {
                 isCheckingIP = false
                 if let data = data,
