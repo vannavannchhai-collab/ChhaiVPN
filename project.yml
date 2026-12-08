@@ -1,25 +1,61 @@
 name: ChhaiVPN
 options:
-  bundleIdPrefix: com.vannchhai
+  bundleIdPrefix: com.chhaivpn
   deploymentTarget:
-    iOS: "16.0"
-
+    iOS: 16.0
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
 targets:
   ChhaiVPN:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources:
+      - Sources
+      - Assets.xcassets
+    entitlements:
+      path: ChhaiVPN.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.chhaivpn.app
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    settings:
+      base:
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.chhaivpn.app
+        FRAMEWORK_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/Frameworks
     dependencies:
       - framework: Frameworks/Libbox.xcframework
         embed: false
-    info:
-      path: Info.plist
+      - target: ChhaiVPNTunnel
+        embed: true
+
+  ChhaiVPNTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - TunnelExtension
+      - Sources/VLESSParser.swift
+    entitlements:
+      path: TunnelExtension/ChhaiVPNTunnel.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.chhaivpn.app
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.vannchhai.vpn
-        MARKETING_VERSION: "1.1.0"
-        CURRENT_PROJECT_VERSION: "2"
-        CODE_SIGN_IDENTITY: ""
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGNING_ALLOWED: NO
-        ENABLE_BITCODE: NO
+        INFOPLIST_FILE: TunnelExtension/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.chhaivpn.app.tunnel
+        FRAMEWORK_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/Frameworks
+    dependencies:
+      - framework: Frameworks/Libbox.xcframework
+        embed: false
