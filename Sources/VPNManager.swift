@@ -1,6 +1,33 @@
 import Foundation
 import NetworkExtension
 import Network
+import Libbox
+
+class LocalPlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
+    var logHandler: ((String) -> Void)?
+    func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {}
+    func usePlatformAutoDetectControl() -> Bool { return false }
+    func autoDetectControl(_ fd: Int32) throws {}
+    func findConnectionOwner(_ ipProtocol: Int32, sourceAddress: String?, sourcePort: Int32, destinationAddress: String?, destinationPort: Int32, ret0_: UnsafeMutablePointer<Int32>?) throws {}
+    func packageName(byUid uid: Int32, error: NSErrorPointer) -> String { return "" }
+    func uid(byPackageName packageName: String?, ret0_: UnsafeMutablePointer<Int32>?) throws {}
+    func useProcFS() -> Bool { return false }
+    func writeLog(_ message: String?) {
+        if let msg = message { DispatchQueue.main.async { self.logHandler?(msg) } }
+    }
+    func usePlatformDefaultInterfaceMonitor() -> Bool { return false }
+    func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
+    func closeDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
+    func useGetter() -> Bool { return false }
+    func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol { throw NSError(domain: "Libbox", code: 0) }
+    func underNetworkExtension() -> Bool { return false }
+    func includeAllNetworks() -> Bool { return false }
+    func clearDNSCache() {}
+    func readWIFIState() -> LibboxWIFIState? { return nil }
+    func send(_ notification: LibboxNotification?) throws {}
+    func systemCertificates() -> LibboxStringIteratorProtocol? { return nil }
+    func localDNSTransport() -> LibboxLocalDNSTransportProtocol? { return nil }
+}
 
 class VPNManager: ObservableObject {
     @Published var isConnected = false
@@ -10,6 +37,7 @@ class VPNManager: ObservableObject {
     @Published var servers: [ServerConfig] = []
     @Published var selectedServerID: UUID?
     @Published var routingMode: String = "Global"
+    @Published var engineMode: String = "SystemVPN" // SystemVPN or LocalProxy
     @Published var subscriptionURL: String = ""
     @Published var isUpdatingSub = false
     @Published var connectedSeconds: Int = 0
@@ -19,7 +47,12 @@ class VPNManager: ObservableObject {
     @Published var isTestingPing = false
 
     private var tunnelManager: NETunnelProviderManager?
+    private var localBoxService: LibboxBoxService?
+    private let localPlatform = LocalPlatformInterface()
     private var statsTimer: Timer?
+    private var baseRx: Int64 = 0
+    private var baseTx: Int64 = 0
+
     private let groupID = "group.com.chhaivpn.app"
     private let storageKey = "chhaivpn_saved_servers_v3"
     private let selectedKey = "chhaivpn_selected_id_v3"
@@ -35,8 +68,18 @@ class VPNManager: ObservableObject {
     }
 
     init() {
+        let baseDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
+        let workDir = baseDir + "/sing-box-local"
+        try? FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
+        LibboxSetup(baseDir, workDir, NSTemporaryDirectory(), false)
+
+        localPlatform.logHandler = { [weak self] msg in
+            self?.appendLocalLog(msg)
+        }
+
         loadServers()
         setupVPNManager()
+
         NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange,
             object: nil,
@@ -46,12 +89,19 @@ class VPNManager: ObservableObject {
         }
     }
 
+    func appendLocalLog(_ line: String) {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        logs.append("[\(df.string(from: Date()))] \(line)")
+        if logs.count > 120 { logs.removeFirst(logs.count - 120) }
+    }
+
     func setupVPNManager() {
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if let error = error {
-                    self.errorMessage = "VPN Permission Error: \(error.localizedDescription)"
+                    self.appendLocalLog("NE Load Warning: \(error.localizedDescription)")
                     return
                 }
                 if let existing = managers?.first {
@@ -61,14 +111,14 @@ class VPNManager: ObservableObject {
                     let manager = NETunnelProviderManager()
                     let proto = NETunnelProviderProtocol()
                     proto.providerBundleIdentifier = self.tunnelBundleID
-                    proto.serverAddress = "ChhaiVPN Sing-box"
+                    proto.serverAddress = "ChhaiVPN"
                     manager.protocolConfiguration = proto
                     manager.localizedDescription = "ChhaiVPN"
                     manager.isEnabled = true
                     manager.saveToPreferences { err in
                         DispatchQueue.main.async {
                             if let err = err {
-                                self.errorMessage = "Profile Error: \(err.localizedDescription)"
+                                self.appendLocalLog("NE Save Warning: \(err.localizedDescription)")
                             } else {
                                 self.tunnelManager = manager
                             }
@@ -80,22 +130,25 @@ class VPNManager: ObservableObject {
     }
 
     func syncVPNStatus() {
-        guard let status = tunnelManager?.connection.status else { return }
+        guard engineMode == "SystemVPN", let status = tunnelManager?.connection.status else { return }
         switch status {
         case .connected:
             isConnected = true
             isConnecting = false
             statusText = "Connected • VPN Active"
             errorMessage = nil
+            let initial = readUtunBytes()
+            baseRx = initial.rx
+            baseTx = initial.tx
             startStatsTimer()
         case .connecting, .reasserting:
             isConnecting = true
-            statusText = "Connecting..."
+            statusText = "Connecting System VPN..."
         case .disconnecting:
             statusText = "Disconnecting..."
         case .disconnected, .invalid:
             if isConnecting {
-                errorMessage = "Tunnel failed to start. Check ESign NetworkExtension entitlement."
+                errorMessage = "System VPN blocked by ESign Cert. Switch to 'Proxy' mode or use NetworkExtension Cert."
             }
             isConnected = false
             isConnecting = false
@@ -108,7 +161,7 @@ class VPNManager: ObservableObject {
     }
 
     func refreshTunnelLogs() {
-        if let shared = UserDefaults(suiteName: groupID)?.stringArray(forKey: "tunnel_logs") {
+        if let shared = UserDefaults(suiteName: groupID)?.stringArray(forKey: "tunnel_logs"), !shared.isEmpty {
             self.logs = shared
         }
     }
@@ -201,7 +254,7 @@ class VPNManager: ObservableObject {
         saveServers()
         if isConnected {
             stop()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.start()
             }
         }
@@ -216,18 +269,27 @@ class VPNManager: ObservableObject {
             errorMessage = "Please add a VLESS config first."
             return
         }
+        errorMessage = nil
+
+        if engineMode == "LocalProxy" {
+            startLocalProxy(server: server)
+        } else {
+            startSystemVPN(server: server)
+        }
+    }
+
+    private func startSystemVPN(server: ServerConfig) {
         guard let manager = tunnelManager else {
             setupVPNManager()
-            errorMessage = "Allow VPN Configuration permission, then tap Connect again."
+            errorMessage = "Allow VPN permission popup, then tap Connect again."
             return
         }
 
-        errorMessage = nil
         isConnecting = true
-        statusText = "Starting VPN..."
+        statusText = "Starting System VPN..."
 
         do {
-            let configJSON = try VLESSParser.buildTunSingBoxConfig(from: server.rawURI, routingMode: routingMode)
+            let configJSON = try VLESSParser.buildSingBoxConfig(from: server.rawURI, routingMode: routingMode, useTun: true)
             let sharedDefaults = UserDefaults(suiteName: groupID)
             sharedDefaults?.set(configJSON, forKey: "active_singbox_config")
             sharedDefaults?.synchronize()
@@ -241,7 +303,7 @@ class VPNManager: ObservableObject {
                 if let err = err {
                     DispatchQueue.main.async {
                         self?.isConnecting = false
-                        self?.errorMessage = "Save VPN Error: \(err.localizedDescription)"
+                        self?.errorMessage = "VPN Permission Denied: \(err.localizedDescription)"
                     }
                     return
                 }
@@ -251,7 +313,7 @@ class VPNManager: ObservableObject {
                     } catch {
                         DispatchQueue.main.async {
                             self?.isConnecting = false
-                            self?.errorMessage = "Start Tunnel Error: \(error.localizedDescription)"
+                            self?.errorMessage = "Tunnel Error: \(error.localizedDescription)"
                         }
                     }
                 }
@@ -262,8 +324,40 @@ class VPNManager: ObservableObject {
         }
     }
 
+    private func startLocalProxy(server: ServerConfig) {
+        do {
+            let configJSON = try VLESSParser.buildSingBoxConfig(from: server.rawURI, routingMode: routingMode, useTun: false)
+            var err: NSError?
+            guard let service = LibboxNewService(configJSON, localPlatform, &err) else {
+                throw err ?? NSError(domain: "ChhaiVPN", code: 2, userInfo: [NSLocalizedDescriptionKey: "Libbox start failed"])
+            }
+            try service.start()
+            self.localBoxService = service
+            self.isConnected = true
+            self.isConnecting = false
+            self.statusText = "Connected • 127.0.0.1:10808"
+            self.connectedSeconds = 0
+            appendLocalLog("Local Proxy running on 127.0.0.1:10808")
+            startStatsTimer()
+        } catch {
+            self.isConnected = false
+            self.isConnecting = false
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
     func stop() {
-        tunnelManager?.connection.stopVPNTunnel()
+        if engineMode == "LocalProxy" {
+            stopStatsTimer()
+            try? localBoxService?.close()
+            localBoxService = nil
+            isConnected = false
+            isConnecting = false
+            statusText = "Tap to Connect"
+            appendLocalLog("Local Proxy stopped.")
+        } else {
+            tunnelManager?.connection.stopVPNTunnel()
+        }
     }
 
     func testAllPings() {
@@ -316,10 +410,12 @@ class VPNManager: ObservableObject {
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self, self.isConnected else { return }
             self.connectedSeconds += 1
-            self.refreshTunnelLogs()
-            let traffic = self.readUtunBytes()
-            self.uploadBytes = traffic.tx
-            self.downloadBytes = traffic.rx
+            if self.engineMode == "SystemVPN" {
+                self.refreshTunnelLogs()
+                let traffic = self.readUtunBytes()
+                self.uploadBytes = max(0, traffic.tx - self.baseTx)
+                self.downloadBytes = max(0, traffic.rx - self.baseRx)
+            }
         }
     }
 
