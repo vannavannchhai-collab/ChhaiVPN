@@ -1,35 +1,6 @@
 import Foundation
-import AVFoundation
+import NetworkExtension
 import Network
-import Libbox
-
-class SimplePlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
-    var logHandler: ((String) -> Void)?
-    func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {}
-    func usePlatformAutoDetectControl() -> Bool { return false }
-    func autoDetectControl(_ fd: Int32) throws {}
-    func findConnectionOwner(_ ipProtocol: Int32, sourceAddress: String?, sourcePort: Int32, destinationAddress: String?, destinationPort: Int32, ret0_: UnsafeMutablePointer<Int32>?) throws {}
-    func packageName(byUid uid: Int32, error: NSErrorPointer) -> String { return "" }
-    func uid(byPackageName packageName: String?, ret0_: UnsafeMutablePointer<Int32>?) throws {}
-    func useProcFS() -> Bool { return false }
-    func writeLog(_ message: String?) {
-        if let msg = message {
-            DispatchQueue.main.async { self.logHandler?(msg) }
-        }
-    }
-    func usePlatformDefaultInterfaceMonitor() -> Bool { return false }
-    func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
-    func closeDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {}
-    func useGetter() -> Bool { return false }
-    func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol { throw NSError(domain: "Libbox", code: 0) }
-    func underNetworkExtension() -> Bool { return false }
-    func includeAllNetworks() -> Bool { return false }
-    func clearDNSCache() {}
-    func readWIFIState() -> LibboxWIFIState? { return nil }
-    func send(_ notification: LibboxNotification?) throws {}
-    func systemCertificates() -> LibboxStringIteratorProtocol? { return nil }
-    func localDNSTransport() -> LibboxLocalDNSTransportProtocol? { return nil }
-}
 
 class VPNManager: ObservableObject {
     @Published var isConnected = false
@@ -47,10 +18,9 @@ class VPNManager: ObservableObject {
     @Published var logs: [String] = []
     @Published var isTestingPing = false
 
-    private var boxService: LibboxBoxService?
-    private let platform = SimplePlatformInterface()
-    private var audioPlayer: AVAudioPlayer?
+    private var tunnelManager: NETunnelProviderManager?
     private var statsTimer: Timer?
+    private let groupID = "group.com.chhaivpn.app"
     private let storageKey = "chhaivpn_saved_servers_v3"
     private let selectedKey = "chhaivpn_selected_id_v3"
     private let subURLKey = "chhaivpn_sub_url_v3"
@@ -59,28 +29,88 @@ class VPNManager: ObservableObject {
         servers.first(where: { $0.id == selectedServerID }) ?? servers.first
     }
 
-    init() {
-        let baseDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
-        let workDir = baseDir + "/sing-box"
-        let tempDir = NSTemporaryDirectory()
-        try? FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
-        LibboxSetup(baseDir, workDir, tempDir, false)
-
-        platform.logHandler = { [weak self] msg in
-            self?.appendLog(msg)
-        }
-        loadServers()
+    private var tunnelBundleID: String {
+        let mainID = Bundle.main.bundleIdentifier ?? "com.chhaivpn.app"
+        return mainID + ".tunnel"
     }
 
-    func appendLog(_ text: String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        logs.append("[\(formatter.string(from: Date()))] \(text)")
-        if logs.count > 120 { logs.removeFirst(logs.count - 120) }
+    init() {
+        loadServers()
+        setupVPNManager()
+        NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncVPNStatus()
+        }
+    }
+
+    func setupVPNManager() {
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let error = error {
+                    self.errorMessage = "VPN Permission Error: \(error.localizedDescription)"
+                    return
+                }
+                if let existing = managers?.first {
+                    self.tunnelManager = existing
+                    self.syncVPNStatus()
+                } else {
+                    let manager = NETunnelProviderManager()
+                    let proto = NETunnelProviderProtocol()
+                    proto.providerBundleIdentifier = self.tunnelBundleID
+                    proto.serverAddress = "ChhaiVPN Sing-box"
+                    manager.protocolConfiguration = proto
+                    manager.localizedDescription = "ChhaiVPN"
+                    manager.isEnabled = true
+                    manager.saveToPreferences { err in
+                        DispatchQueue.main.async {
+                            if let err = err {
+                                self.errorMessage = "Profile Error: \(err.localizedDescription)"
+                            } else {
+                                self.tunnelManager = manager
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func syncVPNStatus() {
+        guard let status = tunnelManager?.connection.status else { return }
+        switch status {
+        case .connected:
+            isConnected = true
+            isConnecting = false
+            statusText = "Connected • VPN Active"
+            errorMessage = nil
+            startStatsTimer()
+        case .connecting, .reasserting:
+            isConnecting = true
+            statusText = "Connecting..."
+        case .disconnecting:
+            statusText = "Disconnecting..."
+        case .disconnected, .invalid:
+            if isConnecting {
+                errorMessage = "Tunnel failed to start. Check ESign NetworkExtension entitlement."
+            }
+            isConnected = false
+            isConnecting = false
+            statusText = "Tap to Connect"
+            stopStatsTimer()
+        @unknown default:
+            break
+        }
+        refreshTunnelLogs()
     }
 
     func refreshTunnelLogs() {
-        appendLog("Status: \(statusText)")
+        if let shared = UserDefaults(suiteName: groupID)?.stringArray(forKey: "tunnel_logs") {
+            self.logs = shared
+        }
     }
 
     func loadServers() {
@@ -114,7 +144,6 @@ class VPNManager: ObservableObject {
             if selectedServerID == nil { selectedServerID = parsed.first?.id }
             saveServers()
             errorMessage = nil
-            appendLog("Imported \(parsed.count) node(s)")
             return true
         } else {
             errorMessage = "No valid vless:// links found."
@@ -154,7 +183,6 @@ class VPNManager: ObservableObject {
                         self?.selectedServerID = newNodes.first?.id
                     }
                     self?.saveServers()
-                    self?.appendLog("Subscription updated: \(newNodes.count) nodes")
                 }
             }
         }.resume()
@@ -173,14 +201,14 @@ class VPNManager: ObservableObject {
         saveServers()
         if isConnected {
             stop()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 self.start()
             }
         }
     }
 
     func toggle() {
-        if isConnected { stop() } else { start() }
+        if isConnected || isConnecting { stop() } else { start() }
     }
 
     func start() {
@@ -188,42 +216,54 @@ class VPNManager: ObservableObject {
             errorMessage = "Please add a VLESS config first."
             return
         }
+        guard let manager = tunnelManager else {
+            setupVPNManager()
+            errorMessage = "Allow VPN Configuration permission, then tap Connect again."
+            return
+        }
+
         errorMessage = nil
         isConnecting = true
+        statusText = "Starting VPN..."
+
         do {
-            let configJSON = try VLESSParser.buildLocalSingBoxConfig(from: server.rawURI, routingMode: routingMode, localPort: 10808)
-            var err: NSError?
-            guard let service = LibboxNewService(configJSON, platform, &err) else {
-                throw err ?? NSError(domain: "ChhaiVPN", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to create Libbox Service"])
+            let configJSON = try VLESSParser.buildTunSingBoxConfig(from: server.rawURI, routingMode: routingMode)
+            let sharedDefaults = UserDefaults(suiteName: groupID)
+            sharedDefaults?.set(configJSON, forKey: "active_singbox_config")
+            sharedDefaults?.synchronize()
+
+            if let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
+                proto.providerBundleIdentifier = tunnelBundleID
+                manager.protocolConfiguration = proto
             }
-            try service.start()
-            self.boxService = service
-            self.isConnecting = false
-            self.isConnected = true
-            self.statusText = "Connected • 127.0.0.1:10808"
-            self.connectedSeconds = 0
-            appendLog("Connected to \(server.name) on 127.0.0.1:10808")
-            startSilentAudioKeepAlive()
-            startStatsTimer()
+            manager.isEnabled = true
+            manager.saveToPreferences { [weak self] err in
+                if let err = err {
+                    DispatchQueue.main.async {
+                        self?.isConnecting = false
+                        self?.errorMessage = "Save VPN Error: \(err.localizedDescription)"
+                    }
+                    return
+                }
+                manager.loadFromPreferences { _ in
+                    do {
+                        try manager.connection.startVPNTunnel()
+                    } catch {
+                        DispatchQueue.main.async {
+                            self?.isConnecting = false
+                            self?.errorMessage = "Start Tunnel Error: \(error.localizedDescription)"
+                        }
+                    }
+                }
+            }
         } catch {
-            self.isConnecting = false
-            self.isConnected = false
-            self.errorMessage = error.localizedDescription
-            self.statusText = "Connection Failed"
-            appendLog("Error: \(error.localizedDescription)")
+            isConnecting = false
+            errorMessage = error.localizedDescription
         }
     }
 
     func stop() {
-        statsTimer?.invalidate()
-        statsTimer = nil
-        stopSilentAudioKeepAlive()
-        try? boxService?.close()
-        boxService = nil
-        isConnected = false
-        isConnecting = false
-        statusText = "Disconnected"
-        appendLog("Disconnected.")
+        tunnelManager?.connection.stopVPNTunnel()
     }
 
     func testAllPings() {
@@ -272,53 +312,37 @@ class VPNManager: ObservableObject {
 
     private func startStatsTimer() {
         statsTimer?.invalidate()
+        connectedSeconds = 0
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self, self.isConnected else { return }
             self.connectedSeconds += 1
+            self.refreshTunnelLogs()
+            let traffic = self.readUtunBytes()
+            self.uploadBytes = traffic.tx
+            self.downloadBytes = traffic.rx
         }
     }
 
-    private func startSilentAudioKeepAlive() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setActive(true)
-            let wavData = createSilentWAVData(durationSeconds: 1.0, sampleRate: 8000)
-            audioPlayer = try AVAudioPlayer(data: wavData)
-            audioPlayer?.numberOfLoops = -1
-            audioPlayer?.volume = 0.01
-            audioPlayer?.prepareToPlay()
-            audioPlayer?.play()
-        } catch {
-            appendLog("KeepAlive error: \(error.localizedDescription)")
+    private func stopStatsTimer() {
+        statsTimer?.invalidate()
+        statsTimer = nil
+    }
+
+    private func readUtunBytes() -> (rx: Int64, tx: Int64) {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return (0, 0) }
+        defer { freeifaddrs(ifaddr) }
+        var rx: Int64 = 0
+        var tx: Int64 = 0
+        for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
+            let name = String(cString: ptr.pointee.ifa_name)
+            if name.hasPrefix("utun"), ptr.pointee.ifa_addr.pointee.sa_family == UInt8(AF_LINK),
+               let data = ptr.pointee.ifa_data {
+                let netData = data.assumingMemoryBound(to: if_data.self).pointee
+                rx += Int64(netData.ifi_ibytes)
+                tx += Int64(netData.ifi_obytes)
+            }
         }
-    }
-
-    private func stopSilentAudioKeepAlive() {
-        audioPlayer?.stop()
-        audioPlayer = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-
-    private func createSilentWAVData(durationSeconds: Double, sampleRate: Int) -> Data {
-        let numSamples = Int(Double(sampleRate) * durationSeconds)
-        let dataSize = numSamples * 2
-        let fileSize = 36 + dataSize
-        var data = Data()
-        data.append("RIFF".data(using: .ascii)!)
-        data.append(withUnsafeBytes(of: UInt32(fileSize).littleEndian) { Data($0) })
-        data.append("WAVE".data(using: .ascii)!)
-        data.append("fmt ".data(using: .ascii)!)
-        data.append(withUnsafeBytes(of: UInt32(16).littleEndian) { Data($0) })
-        data.append(withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
-        data.append(withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
-        data.append(withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { Data($0) })
-        data.append(withUnsafeBytes(of: UInt32(sampleRate * 2).littleEndian) { Data($0) })
-        data.append(withUnsafeBytes(of: UInt16(2).littleEndian) { Data($0) })
-        data.append(withUnsafeBytes(of: UInt16(16).littleEndian) { Data($0) })
-        data.append("data".data(using: .ascii)!)
-        data.append(withUnsafeBytes(of: UInt32(dataSize).littleEndian) { Data($0) })
-        data.append(Data(count: dataSize))
-        return data
+        return (rx, tx)
     }
 }
