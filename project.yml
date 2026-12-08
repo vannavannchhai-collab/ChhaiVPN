@@ -1,0 +1,25 @@
+name: ChhaiVPN
+options:
+  bundleIdPrefix: com.vannchhai
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  ChhaiVPN:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - framework: Frameworks/Libbox.xcframework
+        embed: true
+    info:
+      path: Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vannchhai.vpn
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "2"
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGNING_ALLOWED: NO
+        ENABLE_BITCODE: NO
