@@ -504,20 +504,8 @@ struct ContentView: View {
 
     func checkDirectPublicIP() {
         isCheckingIP = true
-        let config = URLSessionConfiguration.ephemeral
-        if vpn.isConnected {
-            config.connectionProxyDictionary = [
-                kCFNetworkProxiesHTTPEnable as String: true,
-                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
-                kCFNetworkProxiesHTTPPort as String: 10808,
-                "HTTPSEnable": true,
-                "HTTPSProxy": "127.0.0.1",
-                "HTTPSPort": 10808
-            ]
-        }
-        let session = URLSession(configuration: config)
         guard let url = URL(string: "https://api.ipify.org?format=json") else { return }
-        session.dataTask(with: url) { data, _, _ in
+        URLSession.shared.dataTask(with: url) { data, _, _ in
             DispatchQueue.main.async {
                 isCheckingIP = false
                 if let data = data,
