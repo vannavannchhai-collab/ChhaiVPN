@@ -12,16 +12,22 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download Libbox.xcframework
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build Libbox.xcframework from Source
         run: |
-          mkdir -p Frameworks
-          ASSET_URL=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases | grep -o '"browser_download_url": "[^"]*Libbox[^"]*ios[^"]*\.zip"' | head -n 1 | cut -d '"' -f 4)
-          echo "Downloading from: $ASSET_URL"
-          curl -fL -o Libbox.zip "$ASSET_URL"
-          unzip -q Libbox.zip -d temp_libbox
-          XC_PATH=$(find temp_libbox -name "Libbox.xcframework" -type d | head -n 1)
-          cp -r "$XC_PATH" Frameworks/
-          rm -rf Libbox.zip temp_libbox
+          git clone --depth 1 --branch v1.10.3 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          cd /tmp/sing-box
+          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.5
+          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.5
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          go run ./cmd/internal/build_libbox -target ios
+          mkdir -p "$GITHUB_WORKSPACE/Frameworks"
+          cp -r Libbox.xcframework "$GITHUB_WORKSPACE/Frameworks/"
 
       - name: Install XcodeGen
         run: brew install xcodegen
