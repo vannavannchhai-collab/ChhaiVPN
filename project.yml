@@ -1,63 +1,59 @@
 name: ChhaiVPN
 options:
-  bundleIdPrefix: com.chhaivpn
+  bundleIdPrefix: com.vannchhai
   deploymentTarget:
-    iOS: 16.0
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+packages:
+  SwiftyXrayKit:
+    url: https://github.com/dima-u/SwiftyXrayKit.git
+    from: "1.1.0"
+
 settings:
   base:
-    SWIFT_VERSION: 5.0
-    CODE_SIGNING_ALLOWED: NO
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
     CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: NO
+    ENABLE_BITCODE: NO
+
 targets:
   ChhaiVPN:
     type: application
     platform: iOS
+    deploymentTarget: "16.0"
     sources:
-      - Sources
-      - Assets.xcassets
-    entitlements:
-      path: ChhaiVPN.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.chhaivpn.app
-        com.apple.developer.networking.networkextension:
-          - packet-tunnel-provider
+      - path: ChhaiVPN
+      - path: Shared
     settings:
       base:
-        INFOPLIST_FILE: Info.plist
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        GENERATE_INFOPLIST_FILE: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.vannchhai.chhaivpn
+        PRODUCT_NAME: ChhaiVPN
+        INFOPLIST_FILE: ChhaiVPN/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ChhaiVPN/ChhaiVPN.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        PRODUCT_BUNDLE_IDENTIFIER: com.chhaivpn.app
-        FRAMEWORK_SEARCH_PATHS:
-          - $(inherited)
-          - $(PROJECT_DIR)/Frameworks
+        TARGETED_DEVICE_FAMILY: "1,2"
     dependencies:
-      - framework: Frameworks/Libbox.xcframework
-        embed: false
       - target: ChhaiVPNTunnel
-        embed: true
 
   ChhaiVPNTunnel:
     type: app-extension
     platform: iOS
+    deploymentTarget: "16.0"
     sources:
-      - TunnelExtension
-      - Sources/VLESSParser.swift
-    entitlements:
-      path: TunnelExtension/ChhaiVPNTunnel.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.chhaivpn.app
-        com.apple.developer.networking.networkextension:
-          - packet-tunnel-provider
+      - path: ChhaiVPNTunnel
+      - path: Shared
     settings:
       base:
-        INFOPLIST_FILE: TunnelExtension/Info.plist
-        PRODUCT_BUNDLE_IDENTIFIER: com.chhaivpn.app.tunnel
-        FRAMEWORK_SEARCH_PATHS:
-          - $(inherited)
-          - $(PROJECT_DIR)/Frameworks
+        PRODUCT_BUNDLE_IDENTIFIER: com.vannchhai.chhaivpn.tunnel
+        PRODUCT_NAME: ChhaiVPNTunnel
+        INFOPLIST_FILE: ChhaiVPNTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ChhaiVPNTunnel/ChhaiVPNTunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
     dependencies:
-      - framework: Frameworks/Libbox.xcframework
-        embed: false
+      - package: SwiftyXrayKit
+        product: SwiftyXrayKit
