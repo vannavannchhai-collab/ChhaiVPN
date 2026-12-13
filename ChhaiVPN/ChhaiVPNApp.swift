@@ -8,7 +8,6 @@ struct ChhaiVPNApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(vpnManager)
-                .preferredColorScheme(.dark)
         }
     }
 }
