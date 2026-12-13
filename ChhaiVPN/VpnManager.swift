@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import NetworkExtension
@@ -32,10 +33,14 @@ final class VpnManager: ObservableObject {
     @Published var uploadSpeedText: String = "0 KB/s"
     @Published var errorMessage: String?
     @Published var isSyncing: Bool = false
+    @Published var isPinging: Bool = false
 
     private var manager: NETunnelProviderManager?
     private var timer: Timer?
     private var statusObserver: NSObjectProtocol?
+    private var lastRxBytes: UInt64?
+    private var lastTxBytes: UInt64?
+    private var lastSampleTime: CFAbsoluteTime?
 
     var selectedServer: ServerProfile? {
         servers.first(where: { $0.id == selectedServerId }) ?? servers.first
@@ -121,51 +126,140 @@ final class VpnManager: ObservableObject {
     }
 
     func pingAllServers() {
-        for index in servers.indices {
-            let server = servers[index]
-            pingTcp(host: server.address, port: server.port) { [weak self] ms in
-                Task { @MainActor in
-                    guard let self,
-                          let idx = self.servers.firstIndex(where: { $0.id == server.id }) else { return }
-                    self.servers[idx].latencyMs = ms
-                    SharedStore.saveServers(self.servers)
+        guard !isPinging else { return }
+        isPinging = true
+        for idx in servers.indices {
+            servers[idx].latencyMs = nil
+        }
+
+        let snapshot = servers
+        let activeId = selectedServerId
+        let isVpnConnected = (status == .connected)
+
+        Task {
+            await withTaskGroup(of: (String, Int).self) { group in
+                for server in snapshot {
+                    group.addTask {
+                        if isVpnConnected && server.id == activeId {
+                            let ms = await Self.measureHttp204Delay()
+                            return (server.id, ms)
+                        } else {
+                            let ms = await Self.measureRealServerPing(server: server)
+                            return (server.id, ms)
+                        }
+                    }
                 }
+                for await (id, ms) in group {
+                    await MainActor.run {
+                        if let idx = self.servers.firstIndex(where: { $0.id == id }) {
+                            self.servers[idx].latencyMs = ms
+                        }
+                    }
+                }
+            }
+            await MainActor.run {
+                SharedStore.saveServers(self.servers)
+                self.isPinging = false
             }
         }
     }
 
-    private func pingTcp(host: String, port: Int, completion: @escaping (Int) -> Void) {
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
-            completion(-1)
-            return
-        }
-        let start = Date()
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
-        var finished = false
-        let queue = DispatchQueue(label: "chhaivpn.ping.\(UUID().uuidString)")
-
-        connection.stateUpdateHandler = { state in
-            guard !finished else { return }
-            switch state {
-            case .ready:
-                finished = true
-                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
-                connection.cancel()
-                completion(ms)
-            case .failed:
-                finished = true
-                connection.cancel()
-                completion(-1)
-            default:
-                break
+    private nonisolated static func measureHttp204Delay() async -> Int {
+        guard let url = URL(string: "https://www.gstatic.com/generate_204") else { return -1 }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 4.0)
+        req.httpMethod = "HEAD"
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 4.0
+        config.timeoutIntervalForResource = 4.0
+        let session = URLSession(configuration: config)
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            let (_, resp) = try await session.data(for: req)
+            let elapsed = max(1, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+            if let http = resp as? HTTPURLResponse, (200...399).contains(http.statusCode) {
+                return elapsed
             }
+            return -1
+        } catch {
+            return -1
         }
-        connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 3.0) {
-            if !finished {
+    }
+
+    private nonisolated static func measureRealServerPing(server: ServerProfile) async -> Int {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: server.port)) else { return -1 }
+
+        let useTLS = (server.security.lowercased() == "tls")
+        let useWS = (server.network.lowercased() == "ws" || server.network.lowercased() == "httpupgrade")
+
+        let params: NWParameters
+        if useTLS {
+            let tlsOptions = NWProtocolTLS.Options()
+            let sni = server.sni.isEmpty ? server.address : server.sni
+            sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, sni)
+            params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        } else {
+            params = NWParameters.tcp
+        }
+
+        return await withCheckedContinuation { continuation in
+            let connection = NWConnection(host: NWEndpoint.Host(server.address), port: nwPort, using: params)
+            let queue = DispatchQueue(label: "chhaivpn.realping.\(UUID().uuidString)")
+            let lock = NSLock()
+            var finished = false
+            let connectStart = CFAbsoluteTimeGetCurrent()
+
+            func finish(_ ms: Int) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !finished else { return }
                 finished = true
                 connection.cancel()
-                completion(-1)
+                continuation.resume(returning: ms)
+            }
+
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if useWS {
+                        let reqHost = server.host.isEmpty ? (server.sni.isEmpty ? server.address : server.sni) : server.host
+                        let reqPath = server.path.isEmpty ? "/" : (server.path.hasPrefix("/") ? server.path : "/\(server.path)")
+                        let probe = "GET \(reqPath) HTTP/1.1\r\nHost: \(reqHost)\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                        let probeStart = CFAbsoluteTimeGetCurrent()
+                        connection.send(content: probe.data(using: .utf8), completion: .contentProcessed { sendErr in
+                            if sendErr != nil {
+                                finish(-1)
+                                return
+                            }
+                            connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { data, _, _, recvErr in
+                                guard recvErr == nil, let data, let resp = String(data: data, encoding: .utf8) else {
+                                    finish(-1)
+                                    return
+                                }
+                                let rtt = max(1, Int((CFAbsoluteTimeGetCurrent() - probeStart) * 1000))
+                                let firstLine = resp.components(separatedBy: "\r\n").first ?? ""
+                                if firstLine.contains(" 502 ") || firstLine.contains(" 503 ") ||
+                                   firstLine.contains(" 520 ") || firstLine.contains(" 521 ") ||
+                                   firstLine.contains(" 522 ") || firstLine.contains(" 523 ") || firstLine.contains(" 524 ") {
+                                    finish(-1)
+                                } else {
+                                    finish(rtt)
+                                }
+                            }
+                        })
+                    } else {
+                        let rtt = max(1, Int((CFAbsoluteTimeGetCurrent() - connectStart) * 1000))
+                        finish(rtt)
+                    }
+                case .failed:
+                    finish(-1)
+                default:
+                    break
+                }
+            }
+
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 4.0) {
+                finish(-1)
             }
         }
     }
@@ -283,18 +377,41 @@ final class VpnManager: ObservableObject {
 
     private func startTimer() {
         timer?.invalidate()
+        let initial = Self.readUtunTrafficBytes()
+        lastRxBytes = initial.rx
+        lastTxBytes = initial.tx
+        lastSampleTime = CFAbsoluteTimeGetCurrent()
+
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.status == .connected else { return }
                 self.connectedSeconds += 1
-                let dVal = Double.random(in: 120...950)
-                let uVal = Double.random(in: 40...320)
+
+                let now = CFAbsoluteTimeGetCurrent()
+                let current = Self.readUtunTrafficBytes()
+                var dKbps = 0.0
+                var uKbps = 0.0
+
+                if let prevRx = self.lastRxBytes,
+                   let prevTx = self.lastTxBytes,
+                   let prevTime = self.lastSampleTime {
+                    let dt = max(0.2, now - prevTime)
+                    let rxDelta = current.rx >= prevRx ? (current.rx - prevRx) : 0
+                    let txDelta = current.tx >= prevTx ? (current.tx - prevTx) : 0
+                    dKbps = Double(rxDelta) / 1024.0 / dt
+                    uKbps = Double(txDelta) / 1024.0 / dt
+                }
+
+                self.lastRxBytes = current.rx
+                self.lastTxBytes = current.tx
+                self.lastSampleTime = now
+
                 self.downloadHistory.removeFirst()
-                self.downloadHistory.append(dVal)
+                self.downloadHistory.append(dKbps)
                 self.uploadHistory.removeFirst()
-                self.uploadHistory.append(uVal)
-                self.downloadSpeedText = String(format: "%.0f KB/s", dVal)
-                self.uploadSpeedText = String(format: "%.0f KB/s", uVal)
+                self.uploadHistory.append(uKbps)
+                self.downloadSpeedText = Self.formatSpeed(kbps: dKbps)
+                self.uploadSpeedText = Self.formatSpeed(kbps: uKbps)
             }
         }
     }
@@ -302,11 +419,51 @@ final class VpnManager: ObservableObject {
     private func stopTimer() {
         timer?.invalidate()
         timer = nil
+        lastRxBytes = nil
+        lastTxBytes = nil
+        lastSampleTime = nil
         connectedSeconds = 0
         downloadHistory = Array(repeating: 0, count: 14)
         uploadHistory = Array(repeating: 0, count: 14)
         downloadSpeedText = "0 KB/s"
         uploadSpeedText = "0 KB/s"
+    }
+
+    private static func formatSpeed(kbps: Double) -> String {
+        if kbps >= 1024.0 {
+            return String(format: "%.2f MB/s", kbps / 1024.0)
+        }
+        return String(format: "%.0f KB/s", kbps)
+    }
+
+    private static func readUtunTrafficBytes() -> (rx: UInt64, tx: UInt64) {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
+            return (0, 0)
+        }
+        defer { freeifaddrs(ifaddr) }
+
+        var totalRx: UInt64 = 0
+        var totalTx: UInt64 = 0
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+            if isUp,
+               let addr = current.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_LINK),
+               let rawData = current.pointee.ifa_data {
+                let name = String(cString: current.pointee.ifa_name)
+                if name.hasPrefix("utun") {
+                    let data = rawData.assumingMemoryBound(to: if_data.self).pointee
+                    totalRx &+= UInt64(data.ifi_ibytes)
+                    totalTx &+= UInt64(data.ifi_obytes)
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return (totalRx, totalTx)
     }
 
     var formattedDuration: String {
