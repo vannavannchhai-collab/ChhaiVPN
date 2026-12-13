@@ -5,50 +5,77 @@ struct ContentView: View {
     @State private var selectedTab = 0
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             CyberTheme.bg.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                Group {
-                    switch selectedTab {
-                    case 0: HomeTabView(onPickServer: { selectedTab = 1 })
-                    case 1: ServersTabView()
-                    default: SettingsTabView()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZStack {
+                HomeTabView(onPickServer: { switchTab(1) })
+                    .opacity(selectedTab == 0 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 0)
 
-                customTabBar
+                ServersTabView()
+                    .opacity(selectedTab == 1 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 1)
+
+                SettingsTabView()
+                    .opacity(selectedTab == 2 ? 1 : 0)
+                    .allowsHitTesting(selectedTab == 2)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, 76)
+
+            v2boxTabBar
         }
+        .ignoresSafeArea(.keyboard)
     }
 
-    private var customTabBar: some View {
-        HStack {
-            tabItem(index: 0, icon: "bolt.shield.fill", title: "ទំព័រដើម")
-            tabItem(index: 1, icon: "server.rack", title: "ម៉ាស៊ីនមេ")
-            tabItem(index: 2, icon: "gearshape.fill", title: "ការកំណត់")
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 16)
-        .background(CyberTheme.card.opacity(0.95))
-        .overlay(Rectangle().frame(height: 1).foregroundColor(CyberTheme.cardBorder), alignment: .top)
+    private func switchTab(_ index: Int) {
+        guard selectedTab != index else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        selectedTab = index
     }
 
-    private func tabItem(index: Int, icon: String, title: String) -> some View {
+    private var v2boxTabBar: some View {
+        HStack(spacing: 6) {
+            v2boxTabItem(index: 0, icon: "house.fill", title: "ទំព័រដើម")
+            v2boxTabItem(index: 1, icon: "rectangle.stack.fill", title: "Configs")
+            v2boxTabItem(index: 2, icon: "gearshape.fill", title: "ការកំណត់")
+        }
+        .padding(6)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(CyberTheme.card.opacity(0.94))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .stroke(CyberTheme.cardBorder, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
+        )
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
+    }
+
+    private func v2boxTabItem(index: Int, icon: String, title: String) -> some View {
         let active = selectedTab == index
         return Button {
-            withAnimation(.easeInOut(duration: 0.2)) { selectedTab = index }
+            switchTab(index)
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                 Text(title)
-                    .font(.caption.bold())
+                    .font(.system(size: 11, weight: .semibold))
             }
             .foregroundColor(active ? CyberTheme.cyan : CyberTheme.textSecondary)
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+                Capsule()
+                    .fill(active ? CyberTheme.cyan.opacity(0.16) : Color.clear)
+            )
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -287,14 +314,15 @@ struct ServersTabView: View {
                 Button {
                     vpn.pingAllServers()
                 } label: {
-                    Text("តេស្ត Ping")
+                    Text(vpn.isPinging ? "កំពុងតេស្ត..." : "តេស្ត Ping")
                         .font(.caption.bold())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(CyberTheme.card)
-                        .foregroundColor(CyberTheme.green)
+                        .foregroundColor(vpn.isPinging ? CyberTheme.cyan : CyberTheme.green)
                         .cornerRadius(10)
                 }
+                .disabled(vpn.isPinging)
                 Button {
                     showImportSheet = true
                 } label: {
@@ -317,59 +345,67 @@ struct ServersTabView: View {
                 .foregroundColor(.white)
                 .padding(.horizontal)
 
-            List {
-                ForEach(filtered) { server in
-                    let isSelected = server.id == vpn.selectedServerId
-                    Button {
-                        vpn.selectServer(server)
-                    } label: {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(filtered) { server in
+                        let isSelected = server.id == vpn.selectedServerId
                         HStack(spacing: 12) {
-                            Text(server.flagEmoji).font(.title3)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(server.name)
-                                    .font(.subheadline.bold())
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                Text("\(server.protocolType.rawValue) • \(server.address):\(server.port)")
-                                    .font(.caption2)
-                                    .foregroundColor(CyberTheme.textSecondary)
-                            }
-                            Spacer()
-                            if let ms = server.latencyMs {
-                                Text(ms > 0 ? "\(ms) ms" : "Timeout")
-                                    .font(.caption.bold())
-                                    .foregroundColor(ms > 0 ? CyberTheme.green : CyberTheme.red)
-                            }
-                            if isSelected {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(CyberTheme.cyan)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .listRowBackground(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(CyberTheme.card)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(isSelected ? CyberTheme.cyan : CyberTheme.cardBorder, lineWidth: 1)
-                            )
-                            .padding(.vertical, 3)
-                    )
-                    .listRowSeparator(.hidden)
-                    .swipeActions {
-                        if !server.isBuiltIn {
-                            Button(role: .destructive) {
-                                vpn.deleteServer(server)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                vpn.selectServer(server)
                             } label: {
-                                Label("លុប", systemImage: "trash")
+                                HStack(spacing: 12) {
+                                    Text(server.flagEmoji).font(.title3)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(server.name)
+                                            .font(.subheadline.bold())
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Text("\(server.protocolType.rawValue) • \(server.address):\(server.port)")
+                                            .font(.caption2)
+                                            .foregroundColor(CyberTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    if let ms = server.latencyMs {
+                                        Text(ms > 0 ? "\(ms) ms" : "Timeout")
+                                            .font(.caption.bold())
+                                            .foregroundColor(ms <= 0 ? CyberTheme.red : (ms < 150 ? CyberTheme.green : (ms < 300 ? .orange : CyberTheme.red)))
+                                    }
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundColor(CyberTheme.cyan)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if !server.isBuiltIn {
+                                Button {
+                                    vpn.deleteServer(server)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundColor(CyberTheme.red.opacity(0.85))
+                                        .padding(6)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(CyberTheme.card)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(isSelected ? CyberTheme.cyan : CyberTheme.cardBorder, lineWidth: isSelected ? 1.5 : 1)
+                                )
+                        )
                     }
                 }
+                .padding(.horizontal)
+                .padding(.bottom, 12)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
         }
         .sheet(isPresented: $showImportSheet) {
             NavigationStack {
