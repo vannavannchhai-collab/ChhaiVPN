@@ -22,7 +22,6 @@ struct ContentView: View {
                     .allowsHitTesting(selectedTab == 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 76)
 
             v2boxTabBar
         }
@@ -43,15 +42,29 @@ struct ContentView: View {
         }
         .padding(6)
         .background(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(CyberTheme.card.opacity(0.94))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .stroke(CyberTheme.cardBorder, lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
+            ZStack {
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.05))
+                Capsule(style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.35),
+                                Color.white.opacity(0.08),
+                                CyberTheme.cyan.opacity(0.28)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+            }
+            .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 8)
         )
-        .padding(.horizontal, 18)
+        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, 20)
         .padding(.bottom, 8)
     }
 
@@ -66,12 +79,16 @@ struct ContentView: View {
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
             }
-            .foregroundColor(active ? CyberTheme.cyan : CyberTheme.textSecondary)
+            .foregroundColor(active ? CyberTheme.cyan : Color.white.opacity(0.72))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background(
                 Capsule()
-                    .fill(active ? CyberTheme.cyan.opacity(0.16) : Color.clear)
+                    .fill(active ? CyberTheme.cyan.opacity(0.18) : Color.clear)
+                    .overlay(
+                        Capsule()
+                            .stroke(active ? Color.white.opacity(0.22) : Color.clear, lineWidth: 0.8)
+                    )
             )
             .contentShape(Rectangle())
         }
@@ -113,6 +130,7 @@ struct HomeTabView: View {
                 }
             }
             .padding()
+            .padding(.bottom, 92)
         }
         .onAppear {
             withAnimation(.linear(duration: 6).repeatForever(autoreverses: false)) {
@@ -404,7 +422,7 @@ struct ServersTabView: View {
                     }
                 }
                 .padding(.horizontal)
-                .padding(.bottom, 12)
+                .padding(.bottom, 96)
             }
         }
         .sheet(isPresented: $showImportSheet) {
