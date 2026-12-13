@@ -23,6 +23,14 @@ jobs:
       - name: Generate Xcode Project
         run: xcodegen generate
 
+      - name: Resolve Swift Packages
+        run: |
+          for i in 1 2 3; do
+            xcodebuild -resolvePackageDependencies -project ChhaiVPN.xcodeproj -scheme ChhaiVPN && break
+            echo "Retry $i failed, waiting 5s..."
+            sleep 5
+          done
+
       - name: Build Unsigned Archive
         run: |
           xcodebuild clean archive \
