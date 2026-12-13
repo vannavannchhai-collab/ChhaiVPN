@@ -1,0 +1,56 @@
+name: Build ChhaiVPN iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned Archive
+        run: |
+          xcodebuild clean archive \
+            -project ChhaiVPN.xcodeproj \
+            -scheme ChhaiVPN \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/ChhaiVPN.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -r build/ChhaiVPN.xcarchive/Products/Applications/ChhaiVPN.app build/Payload/
+          cd build
+          zip -r ChhaiVPN-unsigned.ipa Payload
+          ls -lh ChhaiVPN-unsigned.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChhaiVPN-iOS-IPA
+          path: build/ChhaiVPN-unsigned.ipa
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/ChhaiVPN-unsigned.ipa
