@@ -6,11 +6,15 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            HomeTabView(onPickServer: { selectedTab = 1 })
-                .tabItem {
-                    Label("ទំព័រដើម", systemImage: "house.fill")
+            HomeTabView(onPickServer: {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    selectedTab = 1
                 }
-                .tag(0)
+            })
+            .tabItem {
+                Label("ទំព័រដើម", systemImage: "house.fill")
+            }
+            .tag(0)
 
             ServersTabView()
                 .tabItem {
@@ -27,9 +31,22 @@ struct ContentView: View {
     }
 }
 
+struct ScaleBounceButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.65), value: configuration.isPressed)
+    }
+}
+
 struct HomeTabView: View {
     @EnvironmentObject var vpn: VpnManager
     var onPickServer: () -> Void
+
+    @State private var orbitAngle: Double = 0
+    @State private var rippleScale: CGFloat = 0.88
+    @State private var rippleOpacity: Double = 0.65
+    @State private var dotPulse: Bool = false
 
     private var accentColor: Color {
         switch vpn.status {
@@ -39,15 +56,26 @@ struct HomeTabView: View {
         }
     }
 
+    private var isActive: Bool {
+        vpn.status == .connected || vpn.status == .connecting
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    VStack(spacing: 18) {
+                    VStack(spacing: 20) {
                         HStack(spacing: 8) {
-                            Circle()
-                                .fill(accentColor)
-                                .frame(width: 9, height: 9)
+                            ZStack {
+                                Circle()
+                                    .fill(accentColor.opacity(0.35))
+                                    .frame(width: 14, height: 14)
+                                    .scaleEffect(dotPulse && isActive ? 1.45 : 0.9)
+                                    .opacity(dotPulse && isActive ? 0.0 : 0.8)
+                                Circle()
+                                    .fill(accentColor)
+                                    .frame(width: 8, height: 8)
+                            }
                             Text(vpn.status.khmerLabel)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(accentColor)
@@ -56,6 +84,7 @@ struct HomeTabView: View {
                         .padding(.vertical, 6)
                         .background(accentColor.opacity(0.14))
                         .clipShape(Capsule())
+                        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: vpn.status)
 
                         Button {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -63,27 +92,56 @@ struct HomeTabView: View {
                         } label: {
                             ZStack {
                                 Circle()
-                                    .fill(accentColor.opacity(0.14))
-                                    .frame(width: 148, height: 148)
+                                    .stroke(accentColor.opacity(isActive ? rippleOpacity : 0), lineWidth: 2)
+                                    .frame(width: 158, height: 158)
+                                    .scaleEffect(isActive ? rippleScale : 0.9)
+
+                                Circle()
+                                    .trim(from: 0, to: isActive ? 0.38 : 0.15)
+                                    .stroke(
+                                        AngularGradient(
+                                            colors: [accentColor, accentColor.opacity(0.1)],
+                                            center: .center
+                                        ),
+                                        style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                                    )
+                                    .frame(width: 170, height: 170)
+                                    .rotationEffect(.degrees(orbitAngle))
+                                    .opacity(isActive ? 1 : 0.35)
+
+                                Circle()
+                                    .fill(
+                                        RadialGradient(
+                                            colors: [accentColor.opacity(0.24), accentColor.opacity(0.08)],
+                                            center: .center,
+                                            startRadius: 8,
+                                            endRadius: 76
+                                        )
+                                    )
+                                    .frame(width: 144, height: 144)
                                     .overlay(
                                         Circle()
                                             .stroke(accentColor, lineWidth: 2.5)
                                     )
+                                    .shadow(color: accentColor.opacity(isActive ? 0.35 : 0.12), radius: isActive ? 16 : 6)
 
                                 VStack(spacing: 6) {
                                     Image(systemName: "power")
                                         .font(.system(size: 40, weight: .semibold))
                                         .foregroundColor(accentColor)
+                                        .scaleEffect(vpn.status == .connecting ? 1.08 : 1.0)
                                     Text(vpn.status == .connected ? vpn.formattedDuration : "ចុចដើម្បីភ្ជាប់")
                                         .font(.caption.monospacedDigit().weight(.semibold))
                                         .foregroundColor(.primary)
                                 }
                             }
+                            .frame(width: 196, height: 196)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ScaleBounceButtonStyle())
+                        .animation(.spring(response: 0.4, dampingFraction: 0.72), value: vpn.status)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 12)
                 }
 
                 Section("ស្ថានភាពបណ្តាញ") {
@@ -157,6 +215,7 @@ struct HomeTabView: View {
                             .font(.footnote)
                             .foregroundColor(.red)
                     }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .listStyle(.insetGrouped)
@@ -168,6 +227,18 @@ struct HomeTabView: View {
                         .scaledToFit()
                         .frame(width: 28, height: 28)
                         .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+            }
+            .onAppear {
+                withAnimation(.linear(duration: 2.6).repeatForever(autoreverses: false)) {
+                    orbitAngle = 360
+                }
+                withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) {
+                    rippleScale = 1.38
+                    rippleOpacity = 0.0
+                }
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: false)) {
+                    dotPulse = true
                 }
             }
         }
@@ -190,6 +261,7 @@ struct SparklineView: View {
                 }
             }
             .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            .animation(.easeOut(duration: 0.35), value: points)
         }
     }
 }
@@ -215,7 +287,9 @@ struct ServersTabView: View {
                     let isSelected = server.id == vpn.selectedServerId
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        vpn.selectServer(server)
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
+                            vpn.selectServer(server)
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             Text(server.flagEmoji)
@@ -235,18 +309,22 @@ struct ServersTabView: View {
                                 Text(ms > 0 ? "\(ms) ms" : "Timeout")
                                     .font(.caption.weight(.semibold))
                                     .foregroundColor(ms <= 0 ? .red : (ms < 150 ? .green : (ms < 300 ? .orange : .red)))
+                                    .transition(.opacity)
                             }
                             if isSelected {
                                 Image(systemName: "checkmark")
                                     .font(.body.weight(.semibold))
                                     .foregroundColor(.accentColor)
+                                    .transition(.scale.combined(with: .opacity))
                             }
                         }
                     }
                     .swipeActions {
                         if !server.isBuiltIn {
                             Button(role: .destructive) {
-                                vpn.deleteServer(server)
+                                withAnimation {
+                                    vpn.deleteServer(server)
+                                }
                             } label: {
                                 Label("លុប", systemImage: "trash")
                             }
