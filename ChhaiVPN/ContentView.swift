@@ -5,28 +5,43 @@ struct ContentView: View {
     @State private var selectedTab = 0
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            HomeTabView(onPickServer: {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                    selectedTab = 1
+        ZStack(alignment: .bottom) {
+            TabView(selection: $selectedTab) {
+                HomeTabView(onPickServer: {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        selectedTab = 1
+                    }
+                })
+                .tabItem {
+                    Label("ទំព័រដើម", systemImage: "house.fill")
                 }
-            })
-            .tabItem {
-                Label("ទំព័រដើម", systemImage: "house.fill")
+                .tag(0)
+
+                ServersTabView()
+                    .tabItem {
+                        Label("ម៉ាស៊ីនមេ", systemImage: "server.rack")
+                    }
+                    .tag(1)
+
+                SettingsTabView()
+                    .tabItem {
+                        Label("ការកំណត់", systemImage: "gearshape.fill")
+                    }
+                    .tag(2)
             }
-            .tag(0)
 
-            ServersTabView()
-                .tabItem {
-                    Label("ម៉ាស៊ីនមេ", systemImage: "server.rack")
-                }
-                .tag(1)
-
-            SettingsTabView()
-                .tabItem {
-                    Label("ការកំណត់", systemImage: "gearshape.fill")
-                }
-                .tag(2)
+            if let toast = vpn.toastMessage {
+                Text(toast)
+                    .font(.footnote.weight(.medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.82))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 64)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .animation(.spring(response: 0.3, dampingFraction: 0.8), value: vpn.toastMessage)
+            }
         }
     }
 }
@@ -47,6 +62,8 @@ struct HomeTabView: View {
     @State private var rippleScale: CGFloat = 0.88
     @State private var rippleOpacity: Double = 0.65
     @State private var dotPulse: Bool = false
+    @State private var showScanner = false
+    @State private var showDiagnostics = false
 
     private var accentColor: Color {
         switch vpn.status {
@@ -150,7 +167,7 @@ struct HomeTabView: View {
                             .font(.title3)
                             .foregroundColor(.blue)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("ទាញយក")
+                            Text("ទាញយក (\(vpn.totalDownloadText))")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                             Text(vpn.downloadSpeedText)
@@ -167,7 +184,7 @@ struct HomeTabView: View {
                             .font(.title3)
                             .foregroundColor(.green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("បង្ហោះ")
+                            Text("បង្ហោះ (\(vpn.totalUploadText))")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                             Text(vpn.uploadSpeedText)
@@ -188,27 +205,13 @@ struct HomeTabView: View {
                             Text(vpn.selectedServer?.flagEmoji ?? "🌐")
                                 .font(.title2)
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(vpn.selectedServer?.name ?? "ជ្រើសរើសម៉ាស៊ីនមេ")
-                                        .font(.body.weight(.medium))
-                                        .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    if vpn.selectedServer?.isLocked == true {
-                                        Image(systemName: "lock.fill")
-                                            .font(.caption)
-                                            .foregroundColor(.orange)
-                                    }
-                                }
-                                Text(selectedSubtitle)
-                                    .font(.caption)
-                                    .foregroundColor(vpn.selectedServer?.isExpired == true ? .red : .secondary)
+                                Text(vpn.selectedServer?.name ?? "ជ្រើសរើសម៉ាស៊ីនមេ")
+                                    .font(.body.weight(.medium))
+                                    .foregroundColor(.primary)
                                     .lineLimit(1)
-                                if let note = vpn.selectedServer?.lockNote, !note.isEmpty {
-                                    Text(note)
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
+                                Text(vpn.selectedServer?.protocolType.rawValue ?? "VLESS / VMess")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             }
                             Spacer()
                             if let ms = vpn.selectedServer?.latencyMs, ms > 0 {
@@ -221,6 +224,58 @@ struct HomeTabView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
+                }
+
+                Section("ឧបករណ៍រហ័ស") {
+                    HStack(spacing: 10) {
+                        Button {
+                            vpn.pingAllServers(autoSelectFastest: true)
+                        } label: {
+                            VStack(spacing: 6) {
+                                if vpn.isPinging {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.title3)
+                                }
+                                Text("រើសលឿនបំផុត")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(vpn.isPinging)
+
+                        Button {
+                            showScanner = true
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: "qrcode.viewfinder")
+                                    .font(.title3)
+                                Text("ស្កេន QR")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button {
+                            showDiagnostics = true
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.title3)
+                                Text("ពិនិត្យ IP")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 }
 
                 if let err = vpn.errorMessage {
@@ -243,6 +298,18 @@ struct HomeTabView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
             }
+            .sheet(isPresented: $showScanner) {
+                QRCodeScannerSheet { scanned in
+                    let count = vpn.importLinks(scanned)
+                    if count > 0 {
+                        vpn.showToast("បានស្កេនបន្ថែម \(count) ម៉ាស៊ីនមេ!")
+                    }
+                }
+            }
+            .sheet(isPresented: $showDiagnostics) {
+                DiagnosticsSheet()
+                    .environmentObject(vpn)
+            }
             .onAppear {
                 withAnimation(.linear(duration: 2.6).repeatForever(autoreverses: false)) {
                     orbitAngle = 360
@@ -256,18 +323,6 @@ struct HomeTabView: View {
                 }
             }
         }
-    }
-
-    private var selectedSubtitle: String {
-        guard let server = vpn.selectedServer else { return "VLESS / VMess" }
-        var parts = [server.protocolType.rawValue]
-        if server.isLocked {
-            parts.append("Locked Config")
-        }
-        if let exp = server.expiryText {
-            parts.append(exp)
-        }
-        return parts.joined(separator: " • ")
     }
 }
 
@@ -295,21 +350,73 @@ struct SparklineView: View {
 struct ServersTabView: View {
     @EnvironmentObject var vpn: VpnManager
     @State private var searchText = ""
+    @State private var selectedSubFilter: String = "all"
     @State private var showImportSheet = false
+    @State private var showScanner = false
+    @State private var showSubscriptions = false
+    @State private var showNewServerEditor = false
+    @State private var editingServer: ServerProfile?
+    @State private var qrServer: ServerProfile?
     @State private var importInput = ""
-    @State private var serverToLock: ServerProfile?
 
     private var filtered: [ServerProfile] {
-        if searchText.isEmpty { return vpn.servers }
-        return vpn.servers.filter {
-            $0.name.localizedCaseInsensitiveContains(searchText) ||
-            $0.protocolType.rawValue.localizedCaseInsensitiveContains(searchText)
+        var list = vpn.servers
+        if selectedSubFilter == "manual" {
+            list = list.filter { $0.subscriptionId == nil }
+        } else if selectedSubFilter != "all" {
+            list = list.filter { $0.subscriptionId == selectedSubFilter }
+        }
+
+        if !searchText.isEmpty {
+            list = list.filter {
+                $0.name.localizedCaseInsensitiveContains(searchText) ||
+                $0.protocolType.rawValue.localizedCaseInsensitiveContains(searchText) ||
+                $0.address.localizedCaseInsensitiveContains(searchText)
+            }
+        }
+
+        switch vpn.settings.sortMode {
+        case .manual:
+            return list
+        case .ping:
+            return list.sorted { a, b in
+                let la = (a.latencyMs ?? 99999) > 0 ? (a.latencyMs ?? 99999) : 99999
+                let lb = (b.latencyMs ?? 99999) > 0 ? (b.latencyMs ?? 99999) : 99999
+                return la < lb
+            }
+        case .name:
+            return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
     }
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    HStack {
+                        Picker("តម្រៀប", selection: Binding(
+                            get: { vpn.settings.sortMode },
+                            set: { var s = vpn.settings; s.sortMode = $0; vpn.updateSettings(s) }
+                        )) {
+                            ForEach(ServerSortMode.allCases, id: \.self) { mode in
+                                Text(mode.khmerTitle).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        Spacer()
+
+                        Picker("ក្រុម", selection: $selectedSubFilter) {
+                            Text("ទាំងអស់ (\(vpn.servers.count))").tag("all")
+                            ForEach(vpn.subscriptions) { sub in
+                                Text(sub.name).tag(sub.id)
+                            }
+                            Text("ផ្ទាល់ខ្លួន").tag("manual")
+                        }
+                        .pickerStyle(.menu)
+                    }
+                }
+
                 ForEach(filtered) { server in
                     let isSelected = server.id == vpn.selectedServerId
                     Button {
@@ -322,27 +429,14 @@ struct ServersTabView: View {
                             Text(server.flagEmoji)
                                 .font(.title3)
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(server.name)
-                                        .font(.body.weight(.medium))
-                                        .foregroundColor(.primary)
-                                        .lineLimit(1)
-                                    if server.isLocked {
-                                        Image(systemName: "lock.fill")
-                                            .font(.caption)
-                                            .foregroundColor(.orange)
-                                    }
-                                }
-                                Text(serverSubtitle(server))
-                                    .font(.caption)
-                                    .foregroundColor(server.isExpired ? .red : .secondary)
+                                Text(server.name)
+                                    .font(.body.weight(.medium))
+                                    .foregroundColor(.primary)
                                     .lineLimit(1)
-                                if let note = server.lockNote, !note.isEmpty {
-                                    Text(note)
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(1)
-                                }
+                                Text("\(server.protocolType.rawValue) • \(server.network.uppercased()) • \(server.address):\(server.port)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
                             }
                             Spacer()
                             if let ms = server.latencyMs {
@@ -360,18 +454,38 @@ struct ServersTabView: View {
                         }
                     }
                     .contextMenu {
-                        if server.isLocked {
-                            Label("Config ត្រូវបានចាក់សោ (មិនអាចមើល ឬចម្លង)", systemImage: "lock.fill")
-                        } else {
-                            Button {
-                                serverToLock = server
+                        Button {
+                            vpn.selectServer(server)
+                        } label: {
+                            Label("ជ្រើសរើសប្រើ", systemImage: "checkmark.circle")
+                        }
+                        Button {
+                            editingServer = server
+                        } label: {
+                            Label("កែសម្រួល Config", systemImage: "slider.horizontal.3")
+                        }
+                        Button {
+                            qrServer = server
+                        } label: {
+                            Label("បង្ហាញ QR Code", systemImage: "qrcode")
+                        }
+                        Button {
+                            let uri = server.rawUri.isEmpty ? ConfigParser.buildUri(from: server) : server.rawUri
+                            UIPasteboard.general.string = uri
+                            vpn.showToast("បានចម្លងតំណ Config")
+                        } label: {
+                            Label("ចម្លងតំណ (Copy URI)", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            vpn.duplicateServer(server)
+                        } label: {
+                            Label("ចម្លងបន្ថែម (Duplicate)", systemImage: "plus.square.on.square")
+                        }
+                        if !server.isBuiltIn {
+                            Button(role: .destructive) {
+                                vpn.deleteServer(server)
                             } label: {
-                                Label("ចាក់សោ & ចែករំលែក (Lock Config)", systemImage: "lock.shield")
-                            }
-                            Button {
-                                UIPasteboard.general.string = server.rawUri
-                            } label: {
-                                Label("ចម្លងតំណដើម", systemImage: "doc.on.doc")
+                                Label("លុប", systemImage: "trash")
                             }
                         }
                     }
@@ -401,7 +515,7 @@ struct ServersTabView: View {
                     .disabled(vpn.isSyncing)
 
                     Button {
-                        vpn.pingAllServers()
+                        vpn.pingAllServers(autoSelectFastest: false)
                     } label: {
                         if vpn.isPinging {
                             ProgressView()
@@ -412,7 +526,34 @@ struct ServersTabView: View {
                     .disabled(vpn.isPinging)
 
                     Button {
-                        showImportSheet = true
+                        vpn.pingAllServers(autoSelectFastest: true)
+                    } label: {
+                        Image(systemName: "bolt.fill")
+                    }
+                    .disabled(vpn.isPinging)
+
+                    Menu {
+                        Button {
+                            showImportSheet = true
+                        } label: {
+                            Label("បិទភ្ជាប់តំណ / Subscription", systemImage: "doc.on.clipboard")
+                        }
+                        Button {
+                            showScanner = true
+                        } label: {
+                            Label("ស្កេន QR Code", systemImage: "qrcode.viewfinder")
+                        }
+                        Button {
+                            showNewServerEditor = true
+                        } label: {
+                            Label("បង្កើត Config ដោយដៃ", systemImage: "slider.horizontal.3")
+                        }
+                        Divider()
+                        Button {
+                            showSubscriptions = true
+                        } label: {
+                            Label("គ្រប់គ្រង Subscription", systemImage: "link.badge.plus")
+                        }
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -421,13 +562,23 @@ struct ServersTabView: View {
             .sheet(isPresented: $showImportSheet) {
                 NavigationStack {
                     Form {
-                        Section("បិទភ្ជាប់តំណ Config (VLESS / VMess / Trojan / SS / Locked)") {
+                        Section("បិទភ្ជាប់តំណ Config ឬ Subscription URL") {
                             TextEditor(text: $importInput)
                                 .frame(minHeight: 160)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
                         }
                         Section {
+                            Button("បិទភ្ជាប់ពី Clipboard") {
+                                if let clip = UIPasteboard.general.string {
+                                    importInput = clip
+                                }
+                            }
                             Button("បញ្ចូល Config") {
-                                _ = vpn.importLinks(importInput)
+                                let count = vpn.importLinks(importInput)
+                                if count > 0 {
+                                    vpn.showToast("បានបញ្ចូល \(count) ម៉ាស៊ីនមេ")
+                                }
                                 importInput = ""
                                 showImportSheet = false
                             }
@@ -443,34 +594,45 @@ struct ServersTabView: View {
                     }
                 }
             }
-            .sheet(item: $serverToLock) { server in
-                LockConfigSheet(preselectedServer: server)
+            .sheet(isPresented: $showScanner) {
+                QRCodeScannerSheet { scanned in
+                    let count = vpn.importLinks(scanned)
+                    if count > 0 {
+                        vpn.showToast("បានស្កេនបន្ថែម \(count) ម៉ាស៊ីនមេ!")
+                    }
+                }
+            }
+            .sheet(isPresented: $showSubscriptions) {
+                SubscriptionsSheet()
                     .environmentObject(vpn)
             }
-        }
-    }
-
-    private func serverSubtitle(_ server: ServerProfile) -> String {
-        if server.isLocked {
-            if let exp = server.expiryText {
-                return "\(server.protocolType.rawValue) • 🔒 Locked • \(exp)"
+            .sheet(isPresented: $showNewServerEditor) {
+                ServerEditorSheet(existing: nil)
+                    .environmentObject(vpn)
             }
-            return "\(server.protocolType.rawValue) • 🔒 Locked Config"
+            .sheet(item: $editingServer) { server in
+                ServerEditorSheet(existing: server)
+                    .environmentObject(vpn)
+            }
+            .sheet(item: $qrServer) { server in
+                QRCodeDisplaySheet(server: server)
+            }
         }
-        return "\(server.protocolType.rawValue) • \(server.address):\(server.port)"
     }
 }
 
 struct SettingsTabView: View {
     @EnvironmentObject var vpn: VpnManager
-    @State private var showLockCreator = false
+    @State private var showSubscriptions = false
+    @State private var showRoutingRules = false
+    @State private var showDiagnostics = false
 
-    private let dnsOptions = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
+    private let dnsOptions = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "223.5.5.5"]
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("ការកំណត់បណ្តាញ") {
+                Section("ការកំណត់បណ្តាញ & Core") {
                     Picker("DNS ម៉ាស៊ីនមេ", selection: Binding(
                         get: { vpn.settings.dnsServer },
                         set: { var s = vpn.settings; s.dnsServer = $0; vpn.updateSettings(s) }
@@ -487,17 +649,51 @@ struct SettingsTabView: View {
                         }
                     }
 
-                    Toggle("ធ្វើបច្ចុប្បន្នភាព Server ស្វ័យប្រវត្តិ", isOn: Binding(
+                    Button {
+                        showRoutingRules = true
+                    } label: {
+                        Label("កំណត់ Domain ផ្ទាល់ខ្លួន (Direct / Proxy / Block)", systemImage: "arrow.triangle.branch")
+                    }
+
+                    Toggle("ធ្វើបច្ចុប្បន្នភាព Subscription ស្វ័យប្រវត្តិ", isOn: Binding(
                         get: { vpn.settings.autoSyncRemote },
                         set: { var s = vpn.settings; s.autoSyncRemote = $0; vpn.updateSettings(s) }
                     ))
+
+                    Toggle("អនុញ្ញាត Allow Insecure TLS", isOn: Binding(
+                        get: { vpn.settings.allowInsecure },
+                        set: { var s = vpn.settings; s.allowInsecure = $0; vpn.updateSettings(s) }
+                    ))
+
+                    Toggle("បើក Mux (បង្កើនល្បឿនតភ្ជាប់ច្រើន)", isOn: Binding(
+                        get: { vpn.settings.enableMux },
+                        set: { var s = vpn.settings; s.enableMux = $0; vpn.updateSettings(s) }
+                    ))
+
+                    if vpn.settings.enableMux {
+                        Stepper("Mux Concurrency: \(vpn.settings.muxConcurrency)", value: Binding(
+                            get: { vpn.settings.muxConcurrency },
+                            set: { var s = vpn.settings; s.muxConcurrency = $0; vpn.updateSettings(s) }
+                        ), in: 1...32)
+                    }
                 }
 
-                Section("សុវត្ថិភាព Config") {
+                Section("ឧបករណ៍ V2Box") {
                     Button {
-                        showLockCreator = true
+                        showSubscriptions = true
                     } label: {
-                        Label("បង្កើត Locked Config (ចាក់សោចែករំលែក)", systemImage: "lock.shield.fill")
+                        HStack {
+                            Label("គ្រប់គ្រង Subscription", systemImage: "link.badge.plus")
+                            Spacer()
+                            Text("\(vpn.subscriptions.count)")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Button {
+                        showDiagnostics = true
+                    } label: {
+                        Label("ពិនិត្យ IP, Xray JSON & Logs", systemImage: "waveform.path.ecg")
                     }
                 }
 
@@ -515,145 +711,18 @@ struct SettingsTabView: View {
                 }
             }
             .navigationTitle("ការកំណត់")
-            .sheet(isPresented: $showLockCreator) {
-                LockConfigSheet(preselectedServer: nil)
+            .sheet(isPresented: $showSubscriptions) {
+                SubscriptionsSheet()
                     .environmentObject(vpn)
             }
-        }
-    }
-}
-
-struct LockConfigSheet: View {
-    @EnvironmentObject var vpn: VpnManager
-    @Environment(\.dismiss) private var dismiss
-
-    let preselectedServer: ServerProfile?
-
-    @State private var selectedSourceId: String = ""
-    @State private var customRawUri: String = ""
-    @State private var displayName: String = ""
-    @State private var expiryDays: Int = 0
-    @State private var note: String = ""
-    @State private var generatedLockedUri: String = ""
-    @State private var statusMessage: String?
-
-    private let expiryOptions: [(String, Int)] = [
-        ("គ្មានកំណត់", 0),
-        ("១ ថ្ងៃ", 1),
-        ("៧ ថ្ងៃ", 7),
-        ("៣០ ថ្ងៃ", 30),
-        ("៩០ ថ្ងៃ", 90)
-    ]
-
-    private var unlockedServers: [ServerProfile] {
-        vpn.servers.filter { !$0.isLocked }
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if preselectedServer == nil {
-                    Section("ជ្រើសរើសម៉ាស៊ីនមេ ឬបិទភ្ជាប់តំណ") {
-                        if !unlockedServers.isEmpty {
-                            Picker("ម៉ាស៊ីនមេក្នុងបញ្ជី", selection: $selectedSourceId) {
-                                Text("បិទភ្ជាប់តំណដោយខ្លួនឯង").tag("")
-                                ForEach(unlockedServers) { s in
-                                    Text("\(s.flagEmoji) \(s.name)").tag(s.id)
-                                }
-                            }
-                        }
-                        if selectedSourceId.isEmpty {
-                            TextField("vless:// ឬ vmess:// ឬ trojan://...", text: $customRawUri)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                    }
-                } else if let s = preselectedServer {
-                    Section("ម៉ាស៊ីនមេត្រូវចាក់សោ") {
-                        HStack {
-                            Text(s.flagEmoji)
-                            Text(s.name).fontWeight(.medium)
-                            Spacer()
-                            Text(s.protocolType.rawValue).foregroundColor(.secondary)
-                        }
-                    }
-                }
-
-                Section("ការកំណត់ Locked Config") {
-                    TextField("ឈ្មោះបង្ហាញ (ឧ. ChhaiVPN VIP)", text: $displayName)
-                    Picker("ថ្ងៃផុតកំណត់", selection: $expiryDays) {
-                        ForEach(expiryOptions, id: \.1) { item in
-                            Text(item.0).tag(item.1)
-                        }
-                    }
-                    TextField("សារពីម្ចាស់ Config (ស្រេចចិត្ត)", text: $note)
-                }
-
-                Section {
-                    Button {
-                        generateAndCopy()
-                    } label: {
-                        Label("បង្កើត & ចម្លង Locked Config", systemImage: "lock.fill")
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                }
-
-                if let msg = statusMessage {
-                    Section {
-                        Text(msg)
-                            .font(.footnote)
-                            .foregroundColor(generatedLockedUri.isEmpty ? .red : .green)
-                    }
-                }
-
-                if !generatedLockedUri.isEmpty {
-                    Section("លទ្ធផល Locked Config") {
-                        Text(generatedLockedUri)
-                            .font(.caption2.monospaced())
-                            .lineLimit(4)
-                            .textSelection(.enabled)
-                        Button("ចម្លងម្ដងទៀត") {
-                            UIPasteboard.general.string = generatedLockedUri
-                            statusMessage = "បានចម្លង Locked Config ចូល Clipboard រួចរាល់!"
-                        }
-                    }
-                }
+            .sheet(isPresented: $showRoutingRules) {
+                RoutingRulesSheet()
+                    .environmentObject(vpn)
             }
-            .navigationTitle("ចាក់សោ Config")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("បិទ") { dismiss() }
-                }
+            .sheet(isPresented: $showDiagnostics) {
+                DiagnosticsSheet()
+                    .environmentObject(vpn)
             }
-            .onAppear {
-                if let s = preselectedServer {
-                    displayName = s.name
-                } else if let first = unlockedServers.first {
-                    selectedSourceId = first.id
-                    displayName = first.name
-                }
-            }
-        }
-    }
-
-    private func generateAndCopy() {
-        let locked: String?
-        if let s = preselectedServer {
-            locked = vpn.createLockedConfig(from: s, customName: displayName, expiryDays: expiryDays, note: note)
-        } else if let picked = unlockedServers.first(where: { $0.id == selectedSourceId }) {
-            locked = vpn.createLockedConfig(from: picked, customName: displayName, expiryDays: expiryDays, note: note)
-        } else {
-            locked = vpn.createLockedConfig(rawUri: customRawUri, customName: displayName, expiryDays: expiryDays, note: note)
-        }
-
-        if let locked {
-            generatedLockedUri = locked
-            UIPasteboard.general.string = locked
-            statusMessage = "បានបង្កើត និងចម្លង Locked Config រួចរាល់!"
-        } else {
-            generatedLockedUri = ""
-            statusMessage = "តំណ Config មិនត្រឹមត្រូវ ឬត្រូវបានចាក់សោរួចហើយ"
         }
     }
 }
