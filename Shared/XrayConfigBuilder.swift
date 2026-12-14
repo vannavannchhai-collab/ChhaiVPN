@@ -1,6 +1,24 @@
 import Foundation
 
 enum XrayConfigBuilder {
+    private static let builtInAdDomains: [String] = [
+        "domain:doubleclick.net",
+        "domain:googlesyndication.com",
+        "domain:googleadservices.com",
+        "domain:adservice.google.com",
+        "domain:ads.facebook.com",
+        "domain:an.facebook.com",
+        "domain:ads.tiktok.com",
+        "domain:app-measurement.com",
+        "domain:applovin.com",
+        "domain:unityads.unity3d.com",
+        "domain:vungle.com",
+        "domain:adcolony.com",
+        "domain:criteo.com",
+        "domain:taboola.com",
+        "domain:outbrain.com"
+    ]
+
     static func buildJSON(profile: ServerProfile, settings: AppSettings) -> String {
         var outbound: [String: Any] = ["tag": "proxy"]
 
@@ -64,7 +82,7 @@ enum XrayConfigBuilder {
             streamSettings["tlsSettings"] = [
                 "serverName": profile.sni.isEmpty ? profile.address : profile.sni,
                 "fingerprint": profile.fingerprint.isEmpty ? "chrome" : profile.fingerprint,
-                "allowInsecure": false
+                "allowInsecure": (profile.allowInsecure || settings.allowInsecure)
             ]
         } else if profile.security == "reality" {
             streamSettings["realitySettings"] = [
@@ -89,14 +107,58 @@ enum XrayConfigBuilder {
         }
         outbound["streamSettings"] = streamSettings
 
+        if settings.enableMux && profile.flow.isEmpty {
+            outbound["mux"] = [
+                "enabled": true,
+                "concurrency": max(1, min(32, settings.muxConcurrency))
+            ]
+        }
+
         var rules: [[String: Any]] = []
-        if settings.routingMode == .bypassLan {
+
+        if settings.routingMode != .global {
             rules.append([
                 "type": "field",
                 "ip": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7"],
                 "outboundTag": "direct"
             ])
         }
+
+        if settings.routingMode == .bypassLanAndBlockAds {
+            rules.append([
+                "type": "field",
+                "domain": builtInAdDomains,
+                "outboundTag": "block"
+            ])
+        }
+
+        let customBlocked = parseDomainList(settings.blockedDomains)
+        if !customBlocked.isEmpty {
+            rules.append([
+                "type": "field",
+                "domain": customBlocked,
+                "outboundTag": "block"
+            ])
+        }
+
+        let customDirect = parseDomainList(settings.directDomains)
+        if !customDirect.isEmpty {
+            rules.append([
+                "type": "field",
+                "domain": customDirect,
+                "outboundTag": "direct"
+            ])
+        }
+
+        let customProxy = parseDomainList(settings.proxyDomains)
+        if !customProxy.isEmpty {
+            rules.append([
+                "type": "field",
+                "domain": customProxy,
+                "outboundTag": "proxy"
+            ])
+        }
+
         rules.append([
             "type": "field",
             "network": "tcp,udp",
@@ -134,5 +196,15 @@ enum XrayConfigBuilder {
             return "{}"
         }
         return json
+    }
+
+    private static func parseDomainList(_ raw: String) -> [String] {
+        raw.components(separatedBy: CharacterSet(charactersIn: ",\n;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { item in
+                if item.contains(":") { return item }
+                return "domain:\(item)"
+            }
     }
 }
