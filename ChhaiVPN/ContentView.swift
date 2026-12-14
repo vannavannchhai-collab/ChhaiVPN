@@ -188,13 +188,27 @@ struct HomeTabView: View {
                             Text(vpn.selectedServer?.flagEmoji ?? "🌐")
                                 .font(.title2)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(vpn.selectedServer?.name ?? "ជ្រើសរើសម៉ាស៊ីនមេ")
-                                    .font(.body.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text(vpn.selectedServer?.protocolType.rawValue ?? "VLESS / VMess")
+                                HStack(spacing: 6) {
+                                    Text(vpn.selectedServer?.name ?? "ជ្រើសរើសម៉ាស៊ីនមេ")
+                                        .font(.body.weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    if vpn.selectedServer?.isLocked == true {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption)
+                                            .foregroundColor(.orange)
+                                    }
+                                }
+                                Text(selectedSubtitle)
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(vpn.selectedServer?.isExpired == true ? .red : .secondary)
+                                    .lineLimit(1)
+                                if let note = vpn.selectedServer?.lockNote, !note.isEmpty {
+                                    Text(note)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
                             Spacer()
                             if let ms = vpn.selectedServer?.latencyMs, ms > 0 {
@@ -243,6 +257,18 @@ struct HomeTabView: View {
             }
         }
     }
+
+    private var selectedSubtitle: String {
+        guard let server = vpn.selectedServer else { return "VLESS / VMess" }
+        var parts = [server.protocolType.rawValue]
+        if server.isLocked {
+            parts.append("Locked Config")
+        }
+        if let exp = server.expiryText {
+            parts.append(exp)
+        }
+        return parts.joined(separator: " • ")
+    }
 }
 
 struct SparklineView: View {
@@ -271,6 +297,7 @@ struct ServersTabView: View {
     @State private var searchText = ""
     @State private var showImportSheet = false
     @State private var importInput = ""
+    @State private var serverToLock: ServerProfile?
 
     private var filtered: [ServerProfile] {
         if searchText.isEmpty { return vpn.servers }
@@ -295,14 +322,27 @@ struct ServersTabView: View {
                             Text(server.flagEmoji)
                                 .font(.title3)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(server.name)
-                                    .font(.body.weight(.medium))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                                Text("\(server.protocolType.rawValue) • \(server.address):\(server.port)")
+                                HStack(spacing: 6) {
+                                    Text(server.name)
+                                        .font(.body.weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    if server.isLocked {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption)
+                                            .foregroundColor(.orange)
+                                    }
+                                }
+                                Text(serverSubtitle(server))
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(server.isExpired ? .red : .secondary)
                                     .lineLimit(1)
+                                if let note = server.lockNote, !note.isEmpty {
+                                    Text(note)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
                             Spacer()
                             if let ms = server.latencyMs {
@@ -316,6 +356,22 @@ struct ServersTabView: View {
                                     .font(.body.weight(.semibold))
                                     .foregroundColor(.accentColor)
                                     .transition(.scale.combined(with: .opacity))
+                            }
+                        }
+                    }
+                    .contextMenu {
+                        if server.isLocked {
+                            Label("Config ត្រូវបានចាក់សោ (មិនអាចមើល ឬចម្លង)", systemImage: "lock.fill")
+                        } else {
+                            Button {
+                                serverToLock = server
+                            } label: {
+                                Label("ចាក់សោ & ចែករំលែក (Lock Config)", systemImage: "lock.shield")
+                            }
+                            Button {
+                                UIPasteboard.general.string = server.rawUri
+                            } label: {
+                                Label("ចម្លងតំណដើម", systemImage: "doc.on.doc")
                             }
                         }
                     }
@@ -365,7 +421,7 @@ struct ServersTabView: View {
             .sheet(isPresented: $showImportSheet) {
                 NavigationStack {
                     Form {
-                        Section("បិទភ្ជាប់តំណ Config (VLESS / VMess / Trojan / SS)") {
+                        Section("បិទភ្ជាប់តំណ Config (VLESS / VMess / Trojan / SS / Locked)") {
                             TextEditor(text: $importInput)
                                 .frame(minHeight: 160)
                         }
@@ -387,12 +443,27 @@ struct ServersTabView: View {
                     }
                 }
             }
+            .sheet(item: $serverToLock) { server in
+                LockConfigSheet(preselectedServer: server)
+                    .environmentObject(vpn)
+            }
         }
+    }
+
+    private func serverSubtitle(_ server: ServerProfile) -> String {
+        if server.isLocked {
+            if let exp = server.expiryText {
+                return "\(server.protocolType.rawValue) • 🔒 Locked • \(exp)"
+            }
+            return "\(server.protocolType.rawValue) • 🔒 Locked Config"
+        }
+        return "\(server.protocolType.rawValue) • \(server.address):\(server.port)"
     }
 }
 
 struct SettingsTabView: View {
     @EnvironmentObject var vpn: VpnManager
+    @State private var showLockCreator = false
 
     private let dnsOptions = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
 
@@ -422,6 +493,14 @@ struct SettingsTabView: View {
                     ))
                 }
 
+                Section("សុវត្ថិភាព Config") {
+                    Button {
+                        showLockCreator = true
+                    } label: {
+                        Label("បង្កើត Locked Config (ចាក់សោចែករំលែក)", systemImage: "lock.shield.fill")
+                    }
+                }
+
                 Section("អំពីកម្មវិធី") {
                     HStack {
                         Text("ឈ្មោះកម្មវិធី")
@@ -436,6 +515,145 @@ struct SettingsTabView: View {
                 }
             }
             .navigationTitle("ការកំណត់")
+            .sheet(isPresented: $showLockCreator) {
+                LockConfigSheet(preselectedServer: nil)
+                    .environmentObject(vpn)
+            }
+        }
+    }
+}
+
+struct LockConfigSheet: View {
+    @EnvironmentObject var vpn: VpnManager
+    @Environment(\.dismiss) private var dismiss
+
+    let preselectedServer: ServerProfile?
+
+    @State private var selectedSourceId: String = ""
+    @State private var customRawUri: String = ""
+    @State private var displayName: String = ""
+    @State private var expiryDays: Int = 0
+    @State private var note: String = ""
+    @State private var generatedLockedUri: String = ""
+    @State private var statusMessage: String?
+
+    private let expiryOptions: [(String, Int)] = [
+        ("គ្មានកំណត់", 0),
+        ("១ ថ្ងៃ", 1),
+        ("៧ ថ្ងៃ", 7),
+        ("៣០ ថ្ងៃ", 30),
+        ("៩០ ថ្ងៃ", 90)
+    ]
+
+    private var unlockedServers: [ServerProfile] {
+        vpn.servers.filter { !$0.isLocked }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if preselectedServer == nil {
+                    Section("ជ្រើសរើសម៉ាស៊ីនមេ ឬបិទភ្ជាប់តំណ") {
+                        if !unlockedServers.isEmpty {
+                            Picker("ម៉ាស៊ីនមេក្នុងបញ្ជី", selection: $selectedSourceId) {
+                                Text("បិទភ្ជាប់តំណដោយខ្លួនឯង").tag("")
+                                ForEach(unlockedServers) { s in
+                                    Text("\(s.flagEmoji) \(s.name)").tag(s.id)
+                                }
+                            }
+                        }
+                        if selectedSourceId.isEmpty {
+                            TextField("vless:// ឬ vmess:// ឬ trojan://...", text: $customRawUri)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                    }
+                } else if let s = preselectedServer {
+                    Section("ម៉ាស៊ីនមេត្រូវចាក់សោ") {
+                        HStack {
+                            Text(s.flagEmoji)
+                            Text(s.name).fontWeight(.medium)
+                            Spacer()
+                            Text(s.protocolType.rawValue).foregroundColor(.secondary)
+                        }
+                    }
+                }
+
+                Section("ការកំណត់ Locked Config") {
+                    TextField("ឈ្មោះបង្ហាញ (ឧ. ChhaiVPN VIP)", text: $displayName)
+                    Picker("ថ្ងៃផុតកំណត់", selection: $expiryDays) {
+                        ForEach(expiryOptions, id: \.1) { item in
+                            Text(item.0).tag(item.1)
+                        }
+                    }
+                    TextField("សារពីម្ចាស់ Config (ស្រេចចិត្ត)", text: $note)
+                }
+
+                Section {
+                    Button {
+                        generateAndCopy()
+                    } label: {
+                        Label("បង្កើត & ចម្លង Locked Config", systemImage: "lock.fill")
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                }
+
+                if let msg = statusMessage {
+                    Section {
+                        Text(msg)
+                            .font(.footnote)
+                            .foregroundColor(generatedLockedUri.isEmpty ? .red : .green)
+                    }
+                }
+
+                if !generatedLockedUri.isEmpty {
+                    Section("លទ្ធផល Locked Config") {
+                        Text(generatedLockedUri)
+                            .font(.caption2.monospaced())
+                            .lineLimit(4)
+                            .textSelection(.enabled)
+                        Button("ចម្លងម្ដងទៀត") {
+                            UIPasteboard.general.string = generatedLockedUri
+                            statusMessage = "បានចម្លង Locked Config ចូល Clipboard រួចរាល់!"
+                        }
+                    }
+                }
+            }
+            .navigationTitle("ចាក់សោ Config")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("បិទ") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let s = preselectedServer {
+                    displayName = s.name
+                } else if let first = unlockedServers.first {
+                    selectedSourceId = first.id
+                    displayName = first.name
+                }
+            }
+        }
+    }
+
+    private func generateAndCopy() {
+        let locked: String?
+        if let s = preselectedServer {
+            locked = vpn.createLockedConfig(from: s, customName: displayName, expiryDays: expiryDays, note: note)
+        } else if let picked = unlockedServers.first(where: { $0.id == selectedSourceId }) {
+            locked = vpn.createLockedConfig(from: picked, customName: displayName, expiryDays: expiryDays, note: note)
+        } else {
+            locked = vpn.createLockedConfig(rawUri: customRawUri, customName: displayName, expiryDays: expiryDays, note: note)
+        }
+
+        if let locked {
+            generatedLockedUri = locked
+            UIPasteboard.general.string = locked
+            statusMessage = "បានបង្កើត និងចម្លង Locked Config រួចរាល់!"
+        } else {
+            generatedLockedUri = ""
+            statusMessage = "តំណ Config មិនត្រឹមត្រូវ ឬត្រូវបានចាក់សោរួចហើយ"
         }
     }
 }
