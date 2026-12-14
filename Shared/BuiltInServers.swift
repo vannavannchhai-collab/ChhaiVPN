@@ -36,7 +36,9 @@ enum ConfigParser {
 
     static func parseSingle(_ uri: String, markBuiltIn: Bool = false) -> ServerProfile? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("vless://") {
+        if trimmed.hasPrefix(LockedConfigCrypto.prefix) {
+            return parseLocked(trimmed, markBuiltIn: markBuiltIn)
+        } else if trimmed.hasPrefix("vless://") {
             return parseVless(trimmed, markBuiltIn: markBuiltIn)
         } else if trimmed.hasPrefix("trojan://") {
             return parseTrojan(trimmed, markBuiltIn: markBuiltIn)
@@ -46,6 +48,22 @@ enum ConfigParser {
             return parseShadowsocks(trimmed, markBuiltIn: markBuiltIn)
         }
         return nil
+    }
+
+    private static func parseLocked(_ lockedUri: String, markBuiltIn: Bool) -> ServerProfile? {
+        guard let payload = LockedConfigCrypto.decrypt(lockedUri),
+              !payload.uri.hasPrefix(LockedConfigCrypto.prefix),
+              var profile = parseSingle(payload.uri, markBuiltIn: markBuiltIn) else {
+            return nil
+        }
+        profile.isLocked = true
+        profile.expiresAt = payload.expiresAt
+        profile.lockNote = payload.note
+        profile.rawUri = lockedUri
+        if let customName = payload.name?.trimmingCharacters(in: .whitespacesAndNewlines), !customName.isEmpty {
+            profile.name = customName
+        }
+        return profile
     }
 
     private static func parseVless(_ uri: String, markBuiltIn: Bool) -> ServerProfile? {
