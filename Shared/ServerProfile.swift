@@ -9,13 +9,56 @@ enum VpnProtocol: String, Codable, CaseIterable {
 
 enum RoutingMode: String, Codable, CaseIterable {
     case bypassLan = "Bypass LAN"
+    case bypassLanAndBlockAds = "Bypass LAN + Block Ads"
+    case customRules = "Custom Rules"
     case global = "Global"
 
     var khmerTitle: String {
         switch self {
         case .bypassLan: return "ឆ្លងកាត់ LAN (Bypass LAN)"
+        case .bypassLanAndBlockAds: return "ឆ្លងកាត់ LAN + ទប់ស្កាត់ពាណិជ្ជកម្ម"
+        case .customRules: return "ច្បាប់ផ្ទាល់ខ្លួន (Custom Rules)"
         case .global: return "ទាំងអស់ (Global)"
         }
+    }
+}
+
+enum ServerSortMode: String, Codable, CaseIterable {
+    case manual = "manual"
+    case ping = "ping"
+    case name = "name"
+
+    var khmerTitle: String {
+        switch self {
+        case .manual: return "លំនាំដើម"
+        case .ping: return "Ping លឿនបំផុត"
+        case .name: return "តាមឈ្មោះ (A-Z)"
+        }
+    }
+}
+
+struct SubscriptionItem: Identifiable, Codable, Equatable {
+    let id: String
+    var name: String
+    var url: String
+    var lastUpdated: Date?
+    var serverCount: Int
+    var autoUpdate: Bool
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        url: String,
+        lastUpdated: Date? = nil,
+        serverCount: Int = 0,
+        autoUpdate: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.lastUpdated = lastUpdated
+        self.serverCount = serverCount
+        self.autoUpdate = autoUpdate
     }
 }
 
@@ -38,9 +81,14 @@ struct ServerProfile: Identifiable, Codable, Equatable {
     var rawUri: String
     var latencyMs: Int?
     var isBuiltIn: Bool
-    var isLocked: Bool = false
-    var expiresAt: TimeInterval? = nil
-    var lockNote: String? = nil
+    var subscriptionId: String?
+    var allowInsecure: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, protocolType, address, port, uuidOrPassword
+        case network, security, sni, host, path, flow, publicKey, shortId, fingerprint
+        case rawUri, latencyMs, isBuiltIn, subscriptionId, allowInsecure
+    }
 
     init(
         id: String,
@@ -60,10 +108,9 @@ struct ServerProfile: Identifiable, Codable, Equatable {
         fingerprint: String,
         rawUri: String,
         latencyMs: Int? = nil,
-        isBuiltIn: Bool,
-        isLocked: Bool = false,
-        expiresAt: TimeInterval? = nil,
-        lockNote: String? = nil
+        isBuiltIn: Bool = false,
+        subscriptionId: String? = nil,
+        allowInsecure: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -83,9 +130,8 @@ struct ServerProfile: Identifiable, Codable, Equatable {
         self.rawUri = rawUri
         self.latencyMs = latencyMs
         self.isBuiltIn = isBuiltIn
-        self.isLocked = isLocked
-        self.expiresAt = expiresAt
-        self.lockNote = lockNote
+        self.subscriptionId = subscriptionId
+        self.allowInsecure = allowInsecure
     }
 
     init(from decoder: Decoder) throws {
@@ -108,24 +154,8 @@ struct ServerProfile: Identifiable, Codable, Equatable {
         rawUri = try c.decode(String.self, forKey: .rawUri)
         latencyMs = try c.decodeIfPresent(Int.self, forKey: .latencyMs)
         isBuiltIn = try c.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? false
-        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
-        expiresAt = try c.decodeIfPresent(TimeInterval.self, forKey: .expiresAt)
-        lockNote = try c.decodeIfPresent(String.self, forKey: .lockNote)
-    }
-
-    var isExpired: Bool {
-        guard let exp = expiresAt else { return false }
-        return Date().timeIntervalSince1970 > exp
-    }
-
-    var expiryText: String? {
-        guard let exp = expiresAt else { return nil }
-        if Date().timeIntervalSince1970 > exp {
-            return "ផុតកំណត់ហើយ"
-        }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "dd/MM/yyyy"
-        return "ផុតកំណត់ \(formatter.string(from: Date(timeIntervalSince1970: exp)))"
+        subscriptionId = try c.decodeIfPresent(String.self, forKey: .subscriptionId)
+        allowInsecure = try c.decodeIfPresent(Bool.self, forKey: .allowInsecure) ?? false
     }
 
     var flagEmoji: String {
@@ -138,6 +168,9 @@ struct ServerProfile: Identifiable, Codable, Equatable {
         if lower.contains("kh") || lower.contains("cambodia") || name.contains("ខ្មែរ") { return "🇰🇭" }
         if lower.contains("th") || lower.contains("bangkok") { return "🇹🇭" }
         if lower.contains("vn") || lower.contains("vietnam") { return "🇻🇳" }
+        if lower.contains("kr") || lower.contains("korea") || lower.contains("seoul") { return "🇰🇷" }
+        if lower.contains("uk") || lower.contains("london") || lower.contains("gb") { return "🇬🇧" }
+        if lower.contains("tw") || lower.contains("taiwan") { return "🇹🇼" }
         return "🌐"
     }
 }
@@ -147,4 +180,34 @@ struct AppSettings: Codable, Equatable {
     var fallbackDns: String = "8.8.8.8"
     var routingMode: RoutingMode = .bypassLan
     var autoSyncRemote: Bool = true
+    var allowInsecure: Bool = false
+    var enableMux: Bool = false
+    var muxConcurrency: Int = 8
+    var directDomains: String = ""
+    var proxyDomains: String = ""
+    var blockedDomains: String = ""
+    var sortMode: ServerSortMode = .manual
+
+    enum CodingKeys: String, CodingKey {
+        case dnsServer, fallbackDns, routingMode, autoSyncRemote
+        case allowInsecure, enableMux, muxConcurrency
+        case directDomains, proxyDomains, blockedDomains, sortMode
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dnsServer = try c.decodeIfPresent(String.self, forKey: .dnsServer) ?? "1.1.1.1"
+        fallbackDns = try c.decodeIfPresent(String.self, forKey: .fallbackDns) ?? "8.8.8.8"
+        routingMode = try c.decodeIfPresent(RoutingMode.self, forKey: .routingMode) ?? .bypassLan
+        autoSyncRemote = try c.decodeIfPresent(Bool.self, forKey: .autoSyncRemote) ?? true
+        allowInsecure = try c.decodeIfPresent(Bool.self, forKey: .allowInsecure) ?? false
+        enableMux = try c.decodeIfPresent(Bool.self, forKey: .enableMux) ?? false
+        muxConcurrency = try c.decodeIfPresent(Int.self, forKey: .muxConcurrency) ?? 8
+        directDomains = try c.decodeIfPresent(String.self, forKey: .directDomains) ?? ""
+        proxyDomains = try c.decodeIfPresent(String.self, forKey: .proxyDomains) ?? ""
+        blockedDomains = try c.decodeIfPresent(String.self, forKey: .blockedDomains) ?? ""
+        sortMode = try c.decodeIfPresent(ServerSortMode.self, forKey: .sortMode) ?? .manual
+    }
 }
