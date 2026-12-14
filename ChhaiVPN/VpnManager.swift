@@ -20,9 +20,18 @@ enum VpnConnectionStatus {
     }
 }
 
+struct PublicIPInfo: Decodable {
+    let ip: String
+    let city: String?
+    let region: String?
+    let country: String?
+    let org: String?
+}
+
 @MainActor
 final class VpnManager: ObservableObject {
     @Published var servers: [ServerProfile] = []
+    @Published var subscriptions: [SubscriptionItem] = []
     @Published var selectedServerId: String?
     @Published var settings: AppSettings = SharedStore.loadSettings()
     @Published var status: VpnConnectionStatus = .disconnected
@@ -31,7 +40,10 @@ final class VpnManager: ObservableObject {
     @Published var uploadHistory: [Double] = Array(repeating: 0, count: 14)
     @Published var downloadSpeedText: String = "0 KB/s"
     @Published var uploadSpeedText: String = "0 KB/s"
+    @Published var totalDownloadText: String = "0 KB"
+    @Published var totalUploadText: String = "0 KB"
     @Published var errorMessage: String?
+    @Published var toastMessage: String?
     @Published var isSyncing: Bool = false
     @Published var isPinging: Bool = false
 
@@ -40,6 +52,8 @@ final class VpnManager: ObservableObject {
     private var statusObserver: NSObjectProtocol?
     private var lastRxBytes: UInt64?
     private var lastTxBytes: UInt64?
+    private var sessionStartRx: UInt64?
+    private var sessionStartTx: UInt64?
     private var lastSampleTime: CFAbsoluteTime?
 
     var selectedServer: ServerProfile? {
@@ -47,10 +61,10 @@ final class VpnManager: ObservableObject {
     }
 
     init() {
-        loadInitialServers()
+        loadInitialData()
         loadTunnelManager()
         if settings.autoSyncRemote {
-            Task { await syncRemoteServers() }
+            Task { await updateAllSubscriptions(silent: true) }
         }
     }
 
@@ -60,7 +74,23 @@ final class VpnManager: ObservableObject {
         }
     }
 
-    private func loadInitialServers() {
+    private func loadInitialData() {
+        var subs = SharedStore.loadSubscriptions()
+        if subs.isEmpty && !BuiltInServers.remoteConfigURL.isEmpty {
+            subs = [
+                SubscriptionItem(
+                    id: "official_default",
+                    name: "ChhaiVPN Official",
+                    url: BuiltInServers.remoteConfigURL,
+                    lastUpdated: nil,
+                    serverCount: 0,
+                    autoUpdate: true
+                )
+            ]
+            SharedStore.saveSubscriptions(subs)
+        }
+        subscriptions = subs
+
         var saved = SharedStore.loadServers()
         if saved.isEmpty {
             saved = BuiltInServers.getDefaultServers()
@@ -75,12 +105,39 @@ final class VpnManager: ObservableObject {
         SharedStore.saveSelectedServerId(server.id)
     }
 
+    func showToast(_ message: String) {
+        toastMessage = message
+        Task {
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            if self.toastMessage == message {
+                self.toastMessage = nil
+            }
+        }
+    }
+
+    @discardableResult
     func importLinks(_ rawText: String) -> Int {
-        let parsed = ConfigParser.parseMultiple(rawText, markBuiltIn: false)
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"),
+           !trimmed.contains("\n") {
+            Task {
+                let count = await addSubscription(name: "Subscription", url: trimmed)
+                if count > 0 {
+                    showToast("បាននាំចូល Subscription (\(count) ម៉ាស៊ីនមេ)")
+                } else {
+                    showToast("មិនអាចទាញទិន្នន័យពី Subscription បានទេ")
+                }
+            }
+            return 0
+        }
+
+        let parsed = ConfigParser.parseMultiple(trimmed, markBuiltIn: false, subscriptionId: nil)
         guard !parsed.isEmpty else { return 0 }
         var updated = servers
+        var added = 0
         for item in parsed where !updated.contains(where: { $0.id == item.id }) {
             updated.insert(item, at: 0)
+            added += 1
         }
         servers = updated
         if selectedServerId == nil {
@@ -88,31 +145,68 @@ final class VpnManager: ObservableObject {
             SharedStore.saveSelectedServerId(selectedServerId)
         }
         SharedStore.saveServers(updated)
+        SharedStore.appendLog("Imported \(added) server(s)")
         return parsed.count
     }
 
-    func createLockedConfig(from server: ServerProfile, customName: String, expiryDays: Int, note: String) -> String? {
-        guard !server.isLocked else { return nil }
-        return createLockedConfig(rawUri: server.rawUri, customName: customName.isEmpty ? server.name : customName, expiryDays: expiryDays, note: note)
+    func handleIncomingURL(_ url: URL) {
+        let raw = url.absoluteString
+        if url.scheme?.lowercased() == "chhaivpn" {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let target = comps.queryItems?.first(where: { $0.name == "url" })?.value {
+                let count = importLinks(target)
+                if count > 0 { showToast("បានបន្ថែម \(count) ម៉ាស៊ីនមេ") }
+                return
+            }
+        }
+        let count = importLinks(raw)
+        if count > 0 {
+            showToast("បានបន្ថែម \(count) ម៉ាស៊ីនមេ")
+        }
     }
 
-    func createLockedConfig(rawUri: String, customName: String, expiryDays: Int, note: String) -> String? {
-        let trimmed = rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              !trimmed.hasPrefix(LockedConfigCrypto.prefix),
-              ConfigParser.parseSingle(trimmed) != nil else {
-            return nil
+    func saveEditedServer(_ edited: ServerProfile) {
+        var updated = edited
+        updated.rawUri = ConfigParser.buildUri(from: edited)
+        if let idx = servers.firstIndex(where: { $0.id == edited.id }) {
+            servers[idx] = updated
+        } else {
+            servers.insert(updated, at: 0)
+            selectedServerId = updated.id
+            SharedStore.saveSelectedServerId(updated.id)
         }
-        let exp: TimeInterval? = expiryDays > 0 ? Date().timeIntervalSince1970 + Double(expiryDays * 86400) : nil
-        let cleanName = customName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = LockedConfigPayload(
-            uri: trimmed,
-            name: cleanName.isEmpty ? nil : cleanName,
-            expiresAt: exp,
-            note: cleanNote.isEmpty ? nil : cleanNote
+        SharedStore.saveServers(servers)
+        SharedStore.appendLog("Saved server: \(updated.name)")
+    }
+
+    func duplicateServer(_ server: ServerProfile) {
+        var copy = server
+        let newId = UUID().uuidString
+        copy = ServerProfile(
+            id: newId,
+            name: "\(server.name) (Copy)",
+            protocolType: server.protocolType,
+            address: server.address,
+            port: server.port,
+            uuidOrPassword: server.uuidOrPassword,
+            network: server.network,
+            security: server.security,
+            sni: server.sni,
+            host: server.host,
+            path: server.path,
+            flow: server.flow,
+            publicKey: server.publicKey,
+            shortId: server.shortId,
+            fingerprint: server.fingerprint,
+            rawUri: server.rawUri,
+            latencyMs: nil,
+            isBuiltIn: false,
+            subscriptionId: nil,
+            allowInsecure: server.allowInsecure
         )
-        return LockedConfigCrypto.encrypt(payload)
+        copy.rawUri = ConfigParser.buildUri(from: copy)
+        servers.insert(copy, at: 0)
+        SharedStore.saveServers(servers)
     }
 
     func deleteServer(_ server: ServerProfile) {
@@ -124,32 +218,88 @@ final class VpnManager: ObservableObject {
         SharedStore.saveServers(servers)
     }
 
-    func syncRemoteServers() async {
-        guard !BuiltInServers.remoteConfigURL.isEmpty,
-              let url = URL(string: BuiltInServers.remoteConfigURL) else { return }
-        isSyncing = true
-        defer { isSyncing = false }
-        do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            if let text = String(data: data, encoding: .utf8) {
-                let remote = ConfigParser.parseMultiple(text, markBuiltIn: true)
-                if !remote.isEmpty {
-                    let custom = servers.filter { !$0.isBuiltIn }
-                    let merged = remote + custom
-                    servers = merged
-                    if selectedServerId == nil || !merged.contains(where: { $0.id == selectedServerId }) {
-                        selectedServerId = merged.first?.id
-                        SharedStore.saveSelectedServerId(selectedServerId)
-                    }
-                    SharedStore.saveServers(merged)
-                }
-            }
-        } catch {
-            // Keep existing servers if offline
+    func addSubscription(name: String, url: String) async -> Int {
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty else { return 0 }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Subscription" : name
+        let item = SubscriptionItem(name: cleanName, url: cleanUrl, autoUpdate: true)
+        subscriptions.append(item)
+        SharedStore.saveSubscriptions(subscriptions)
+        return await updateSubscription(item)
+    }
+
+    func deleteSubscription(_ sub: SubscriptionItem) {
+        subscriptions.removeAll { $0.id == sub.id }
+        servers.removeAll { $0.subscriptionId == sub.id }
+        if selectedServerId == nil || !servers.contains(where: { $0.id == selectedServerId }) {
+            selectedServerId = servers.first?.id
+            SharedStore.saveSelectedServerId(selectedServerId)
+        }
+        SharedStore.saveSubscriptions(subscriptions)
+        SharedStore.saveServers(servers)
+    }
+
+    func toggleSubscriptionAutoUpdate(_ sub: SubscriptionItem) {
+        if let idx = subscriptions.firstIndex(where: { $0.id == sub.id }) {
+            subscriptions[idx].autoUpdate.toggle()
+            SharedStore.saveSubscriptions(subscriptions)
         }
     }
 
-    func pingAllServers() {
+    @discardableResult
+    func updateSubscription(_ sub: SubscriptionItem) async -> Int {
+        guard let url = URL(string: sub.url) else { return 0 }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        do {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
+            req.setValue("ChhaiVPN/1.0 (V2Box-Compatible)", forHTTPHeaderField: "User-Agent")
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let text = String(data: data, encoding: .utf8) else { return 0 }
+            let isOfficial = (sub.id == "official_default")
+            let parsed = ConfigParser.parseMultiple(text, markBuiltIn: isOfficial, subscriptionId: sub.id)
+            guard !parsed.isEmpty else { return 0 }
+
+            let others = servers.filter { $0.subscriptionId != sub.id }
+            servers = parsed + others
+            if selectedServerId == nil || !servers.contains(where: { $0.id == selectedServerId }) {
+                selectedServerId = servers.first?.id
+                SharedStore.saveSelectedServerId(selectedServerId)
+            }
+            SharedStore.saveServers(servers)
+
+            if let idx = subscriptions.firstIndex(where: { $0.id == sub.id }) {
+                subscriptions[idx].lastUpdated = Date()
+                subscriptions[idx].serverCount = parsed.count
+                SharedStore.saveSubscriptions(subscriptions)
+            }
+            SharedStore.appendLog("Updated subscription '\(sub.name)': \(parsed.count) servers")
+            return parsed.count
+        } catch {
+            SharedStore.appendLog("Subscription '\(sub.name)' failed: \(error.localizedDescription)")
+            return 0
+        }
+    }
+
+    @discardableResult
+    func updateAllSubscriptions(silent: Bool = false) async -> Int {
+        let targets = silent ? subscriptions.filter { $0.autoUpdate } : subscriptions
+        var total = 0
+        for sub in targets {
+            total += await updateSubscription(sub)
+        }
+        return total
+    }
+
+    func syncRemoteServers() async {
+        let count = await updateAllSubscriptions(silent: false)
+        if count > 0 {
+            showToast("បានធ្វើបច្ចុប្បន្នភាព \(count) ម៉ាស៊ីនមេ")
+        }
+    }
+
+    func pingAllServers(autoSelectFastest: Bool = false) {
         guard !isPinging else { return }
         isPinging = true
         for idx in servers.indices {
@@ -182,10 +332,37 @@ final class VpnManager: ObservableObject {
                 }
             }
             await MainActor.run {
+                if autoSelectFastest {
+                    if let fastest = self.servers.filter({ ($0.latencyMs ?? -1) > 0 }).min(by: { ($0.latencyMs ?? 99999) < ($1.latencyMs ?? 99999) }) {
+                        self.selectServer(fastest)
+                        self.showToast("បានរើសម៉ាស៊ីនមេលឿនបំផុត៖ \(fastest.name) (\(fastest.latencyMs ?? 0) ms)")
+                    } else {
+                        self.showToast("រកមិនឃើញម៉ាស៊ីនមេដែលឆ្លើយតបទេ")
+                    }
+                }
                 SharedStore.saveServers(self.servers)
                 self.isPinging = false
             }
         }
+    }
+
+    func checkPublicIP() async -> PublicIPInfo? {
+        guard let url = URL(string: "https://ipinfo.io/json") else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            return try JSONDecoder().decode(PublicIPInfo.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func activeConfigJson() -> String {
+        if let server = selectedServer {
+            return XrayConfigBuilder.buildJSON(profile: server, settings: settings)
+        }
+        return SharedStore.loadActiveConfigJson() ?? "{}"
     }
 
     private nonisolated static func measureHttp204Delay() async -> Int {
@@ -328,6 +505,7 @@ final class VpnManager: ObservableObject {
         switch neStatus {
         case .connected:
             status = .connected
+            SharedStore.appendLog("VPN Connected")
             startTimer()
         case .connecting, .reasserting:
             status = .connecting
@@ -345,6 +523,7 @@ final class VpnManager: ObservableObject {
     func toggleConnection() {
         errorMessage = nil
         if status == .connected || status == .connecting {
+            SharedStore.appendLog("Stopping VPN tunnel...")
             manager?.connection.stopVPNTunnel()
             return
         }
@@ -354,13 +533,9 @@ final class VpnManager: ObservableObject {
             return
         }
 
-        if server.isExpired {
-            errorMessage = "Locked Config នេះបានផុតកំណត់ហើយ សូមទាក់ទងម្ចាស់ Config ដើម្បីទទួលយកថ្មី"
-            return
-        }
-
         let json = XrayConfigBuilder.buildJSON(profile: server, settings: settings)
         SharedStore.saveActiveConfig(json: json, dns: settings.dnsServer)
+        SharedStore.appendLog("Connecting to \(server.name) (\(server.protocolType.rawValue))")
 
         let tunnelManager = manager ?? NETunnelProviderManager()
         let proto = NETunnelProviderProtocol()
@@ -382,6 +557,7 @@ final class VpnManager: ObservableObject {
                 if let saveError {
                     self.status = .disconnected
                     self.errorMessage = "មិនអាចបើក System VPN (ត្រូវការវិញ្ញាបនបត្រ NetworkExtension): \(saveError.localizedDescription)"
+                    SharedStore.appendLog("Save preferences failed: \(saveError.localizedDescription)")
                     return
                 }
                 tunnelManager.loadFromPreferences { loadError in
@@ -397,6 +573,7 @@ final class VpnManager: ObservableObject {
                         } catch {
                             self.status = .disconnected
                             self.errorMessage = error.localizedDescription
+                            SharedStore.appendLog("Start tunnel failed: \(error.localizedDescription)")
                         }
                     }
                 }
@@ -409,6 +586,8 @@ final class VpnManager: ObservableObject {
         let initial = Self.readUtunTrafficBytes()
         lastRxBytes = initial.rx
         lastTxBytes = initial.tx
+        sessionStartRx = initial.rx
+        sessionStartTx = initial.tx
         lastSampleTime = CFAbsoluteTimeGetCurrent()
 
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -431,6 +610,13 @@ final class VpnManager: ObservableObject {
                     uKbps = Double(txDelta) / 1024.0 / dt
                 }
 
+                if let startRx = self.sessionStartRx, current.rx >= startRx {
+                    self.totalDownloadText = Self.formatBytes(current.rx - startRx)
+                }
+                if let startTx = self.sessionStartTx, current.tx >= startTx {
+                    self.totalUploadText = Self.formatBytes(current.tx - startTx)
+                }
+
                 self.lastRxBytes = current.rx
                 self.lastTxBytes = current.tx
                 self.lastSampleTime = now
@@ -450,12 +636,16 @@ final class VpnManager: ObservableObject {
         timer = nil
         lastRxBytes = nil
         lastTxBytes = nil
+        sessionStartRx = nil
+        sessionStartTx = nil
         lastSampleTime = nil
         connectedSeconds = 0
         downloadHistory = Array(repeating: 0, count: 14)
         uploadHistory = Array(repeating: 0, count: 14)
         downloadSpeedText = "0 KB/s"
         uploadSpeedText = "0 KB/s"
+        totalDownloadText = "0 KB"
+        totalUploadText = "0 KB"
     }
 
     private static func formatSpeed(kbps: Double) -> String {
@@ -463,6 +653,18 @@ final class VpnManager: ObservableObject {
             return String(format: "%.2f MB/s", kbps / 1024.0)
         }
         return String(format: "%.0f KB/s", kbps)
+    }
+
+    private static func formatBytes(_ bytes: UInt64) -> String {
+        let kb = Double(bytes) / 1024.0
+        if kb < 1024.0 {
+            return String(format: "%.0f KB", kb)
+        }
+        let mb = kb / 1024.0
+        if mb < 1024.0 {
+            return String(format: "%.2f MB", mb)
+        }
+        return String(format: "%.2f GB", mb / 1024.0)
     }
 
     private static func readUtunTrafficBytes() -> (rx: UInt64, tx: UInt64) {
