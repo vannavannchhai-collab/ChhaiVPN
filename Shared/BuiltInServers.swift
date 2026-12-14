@@ -8,12 +8,12 @@ vless://00000000-0000-0000-0000-000000000000@your-domain.us.kg:443?encryption=no
 """
 
     static func getDefaultServers() -> [ServerProfile] {
-        ConfigParser.parseMultiple(defaultLinks, markBuiltIn: true)
+        ConfigParser.parseMultiple(defaultLinks, markBuiltIn: true, subscriptionId: "official_default")
     }
 }
 
 enum ConfigParser {
-    static func parseMultiple(_ rawText: String, markBuiltIn: Bool = false) -> [ServerProfile] {
+    static func parseMultiple(_ rawText: String, markBuiltIn: Bool = false, subscriptionId: String? = nil) -> [ServerProfile] {
         var text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.contains("://"),
            let decoded = decodeBase64(text),
@@ -27,52 +27,107 @@ enum ConfigParser {
 
         var results: [ServerProfile] = []
         for line in lines {
-            if let profile = parseSingle(line, markBuiltIn: markBuiltIn) {
+            if let profile = parseSingle(line, markBuiltIn: markBuiltIn, subscriptionId: subscriptionId) {
                 results.append(profile)
             }
         }
         return results
     }
 
-    static func parseSingle(_ uri: String, markBuiltIn: Bool = false) -> ServerProfile? {
+    static func parseSingle(_ uri: String, markBuiltIn: Bool = false, subscriptionId: String? = nil) -> ServerProfile? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix(LockedConfigCrypto.prefix) {
-            return parseLocked(trimmed, markBuiltIn: markBuiltIn)
-        } else if trimmed.hasPrefix("vless://") {
-            return parseVless(trimmed, markBuiltIn: markBuiltIn)
+        if trimmed.hasPrefix("vless://") {
+            return parseVless(trimmed, markBuiltIn: markBuiltIn, subscriptionId: subscriptionId)
         } else if trimmed.hasPrefix("trojan://") {
-            return parseTrojan(trimmed, markBuiltIn: markBuiltIn)
+            return parseTrojan(trimmed, markBuiltIn: markBuiltIn, subscriptionId: subscriptionId)
         } else if trimmed.hasPrefix("vmess://") {
-            return parseVmess(trimmed, markBuiltIn: markBuiltIn)
+            return parseVmess(trimmed, markBuiltIn: markBuiltIn, subscriptionId: subscriptionId)
         } else if trimmed.hasPrefix("ss://") {
-            return parseShadowsocks(trimmed, markBuiltIn: markBuiltIn)
+            return parseShadowsocks(trimmed, markBuiltIn: markBuiltIn, subscriptionId: subscriptionId)
         }
         return nil
     }
 
-    private static func parseLocked(_ lockedUri: String, markBuiltIn: Bool) -> ServerProfile? {
-        guard let payload = LockedConfigCrypto.decrypt(lockedUri),
-              !payload.uri.hasPrefix(LockedConfigCrypto.prefix),
-              var profile = parseSingle(payload.uri, markBuiltIn: markBuiltIn) else {
-            return nil
+    static func buildUri(from profile: ServerProfile) -> String {
+        let encodedName = profile.name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? profile.name
+        switch profile.protocolType {
+        case .vless:
+            var comps = URLComponents()
+            comps.scheme = "vless"
+            comps.user = profile.uuidOrPassword
+            comps.host = profile.address
+            comps.port = profile.port
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "encryption", value: "none"),
+                URLQueryItem(name: "security", value: profile.security),
+                URLQueryItem(name: "type", value: profile.network)
+            ]
+            if !profile.sni.isEmpty { items.append(URLQueryItem(name: "sni", value: profile.sni)) }
+            if !profile.host.isEmpty { items.append(URLQueryItem(name: "host", value: profile.host)) }
+            if !profile.path.isEmpty { items.append(URLQueryItem(name: "path", value: profile.path)) }
+            if !profile.flow.isEmpty { items.append(URLQueryItem(name: "flow", value: profile.flow)) }
+            if !profile.publicKey.isEmpty { items.append(URLQueryItem(name: "pbk", value: profile.publicKey)) }
+            if !profile.shortId.isEmpty { items.append(URLQueryItem(name: "sid", value: profile.shortId)) }
+            if !profile.fingerprint.isEmpty { items.append(URLQueryItem(name: "fp", value: profile.fingerprint)) }
+            if profile.allowInsecure { items.append(URLQueryItem(name: "allowInsecure", value: "1")) }
+            comps.queryItems = items
+            let base = comps.string ?? profile.rawUri
+            return "\(base)#\(encodedName)"
+
+        case .trojan:
+            var comps = URLComponents()
+            comps.scheme = "trojan"
+            comps.user = profile.uuidOrPassword
+            comps.host = profile.address
+            comps.port = profile.port
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "security", value: profile.security),
+                URLQueryItem(name: "type", value: profile.network)
+            ]
+            if !profile.sni.isEmpty { items.append(URLQueryItem(name: "sni", value: profile.sni)) }
+            if !profile.host.isEmpty { items.append(URLQueryItem(name: "host", value: profile.host)) }
+            if !profile.path.isEmpty { items.append(URLQueryItem(name: "path", value: profile.path)) }
+            if !profile.fingerprint.isEmpty { items.append(URLQueryItem(name: "fp", value: profile.fingerprint)) }
+            if profile.allowInsecure { items.append(URLQueryItem(name: "allowInsecure", value: "1")) }
+            comps.queryItems = items
+            let base = comps.string ?? profile.rawUri
+            return "\(base)#\(encodedName)"
+
+        case .vmess:
+            let obj: [String: Any] = [
+                "v": "2",
+                "ps": profile.name,
+                "add": profile.address,
+                "port": String(profile.port),
+                "id": profile.uuidOrPassword,
+                "aid": "0",
+                "net": profile.network,
+                "type": "none",
+                "host": profile.host,
+                "path": profile.path,
+                "tls": profile.security == "tls" ? "tls" : "",
+                "sni": profile.sni,
+                "fp": profile.fingerprint
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: obj) {
+                return "vmess://\(data.base64EncodedString())"
+            }
+            return profile.rawUri
+
+        case .shadowsocks:
+            let cred = Data(profile.uuidOrPassword.utf8).base64EncodedString()
+            return "ss://\(cred)@\(profile.address):\(profile.port)#\(encodedName)"
         }
-        profile.isLocked = true
-        profile.expiresAt = payload.expiresAt
-        profile.lockNote = payload.note
-        profile.rawUri = lockedUri
-        if let customName = payload.name?.trimmingCharacters(in: .whitespacesAndNewlines), !customName.isEmpty {
-            profile.name = customName
-        }
-        return profile
     }
 
-    private static func parseVless(_ uri: String, markBuiltIn: Bool) -> ServerProfile? {
+    private static func parseVless(_ uri: String, markBuiltIn: Bool, subscriptionId: String?) -> ServerProfile? {
         guard let url = URLComponents(string: uri),
               let uuid = url.user, !uuid.isEmpty,
               let host = url.host, !host.isEmpty else { return nil }
         let port = url.port ?? 443
         let query = Dictionary(uniqueKeysWithValues: (url.queryItems ?? []).map { ($0.name.lowercased(), $0.value ?? "") })
         let name = (url.fragment ?? "").removingPercentEncoding ?? "\(host):\(port)"
+        let insecure = (query["allowinsecure"] == "1" || query["allowinsecure"]?.lowercased() == "true")
 
         return ServerProfile(
             id: stableId(from: uri),
@@ -92,17 +147,20 @@ enum ConfigParser {
             fingerprint: query["fp"] ?? "chrome",
             rawUri: uri,
             latencyMs: nil,
-            isBuiltIn: markBuiltIn
+            isBuiltIn: markBuiltIn,
+            subscriptionId: subscriptionId,
+            allowInsecure: insecure
         )
     }
 
-    private static func parseTrojan(_ uri: String, markBuiltIn: Bool) -> ServerProfile? {
+    private static func parseTrojan(_ uri: String, markBuiltIn: Bool, subscriptionId: String?) -> ServerProfile? {
         guard let url = URLComponents(string: uri),
               let password = url.user, !password.isEmpty,
               let host = url.host, !host.isEmpty else { return nil }
         let port = url.port ?? 443
         let query = Dictionary(uniqueKeysWithValues: (url.queryItems ?? []).map { ($0.name.lowercased(), $0.value ?? "") })
         let name = (url.fragment ?? "").removingPercentEncoding ?? "\(host):\(port)"
+        let insecure = (query["allowinsecure"] == "1" || query["allowinsecure"]?.lowercased() == "true")
 
         return ServerProfile(
             id: stableId(from: uri),
@@ -122,11 +180,13 @@ enum ConfigParser {
             fingerprint: query["fp"] ?? "chrome",
             rawUri: uri,
             latencyMs: nil,
-            isBuiltIn: markBuiltIn
+            isBuiltIn: markBuiltIn,
+            subscriptionId: subscriptionId,
+            allowInsecure: insecure
         )
     }
 
-    private static func parseVmess(_ uri: String, markBuiltIn: Bool) -> ServerProfile? {
+    private static func parseVmess(_ uri: String, markBuiltIn: Bool, subscriptionId: String?) -> ServerProfile? {
         let encoded = String(uri.dropFirst("vmess://".count))
         guard let jsonStr = decodeBase64(encoded),
               let data = jsonStr.data(using: .utf8),
@@ -140,6 +200,7 @@ enum ConfigParser {
         else { port = 443 }
 
         let ps = (obj["ps"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "\(add):\(port)"
+        let tlsRaw = obj["tls"] as? String ?? ""
         return ServerProfile(
             id: stableId(from: uri),
             name: ps,
@@ -148,7 +209,7 @@ enum ConfigParser {
             port: port,
             uuidOrPassword: id,
             network: obj["net"] as? String ?? "tcp",
-            security: obj["tls"] as? String ?? "none",
+            security: tlsRaw.isEmpty ? "none" : tlsRaw,
             sni: obj["sni"] as? String ?? (obj["host"] as? String ?? add),
             host: obj["host"] as? String ?? "",
             path: obj["path"] as? String ?? "/",
@@ -158,11 +219,13 @@ enum ConfigParser {
             fingerprint: obj["fp"] as? String ?? "chrome",
             rawUri: uri,
             latencyMs: nil,
-            isBuiltIn: markBuiltIn
+            isBuiltIn: markBuiltIn,
+            subscriptionId: subscriptionId,
+            allowInsecure: false
         )
     }
 
-    private static func parseShadowsocks(_ uri: String, markBuiltIn: Bool) -> ServerProfile? {
+    private static func parseShadowsocks(_ uri: String, markBuiltIn: Bool, subscriptionId: String?) -> ServerProfile? {
         guard let url = URLComponents(string: uri),
               let host = url.host, !host.isEmpty else { return nil }
         let port = url.port ?? 8388
@@ -196,7 +259,9 @@ enum ConfigParser {
             fingerprint: "",
             rawUri: uri,
             latencyMs: nil,
-            isBuiltIn: markBuiltIn
+            isBuiltIn: markBuiltIn,
+            subscriptionId: subscriptionId,
+            allowInsecure: false
         )
     }
 
