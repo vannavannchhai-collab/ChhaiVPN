@@ -8,6 +8,9 @@ struct ChhaiVPNApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(vpnManager)
+                .onOpenURL { url in
+                    vpnManager.handleIncomingURL(url)
+                }
         }
     }
 }
