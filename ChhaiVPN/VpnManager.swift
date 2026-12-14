@@ -91,6 +91,30 @@ final class VpnManager: ObservableObject {
         return parsed.count
     }
 
+    func createLockedConfig(from server: ServerProfile, customName: String, expiryDays: Int, note: String) -> String? {
+        guard !server.isLocked else { return nil }
+        return createLockedConfig(rawUri: server.rawUri, customName: customName.isEmpty ? server.name : customName, expiryDays: expiryDays, note: note)
+    }
+
+    func createLockedConfig(rawUri: String, customName: String, expiryDays: Int, note: String) -> String? {
+        let trimmed = rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix(LockedConfigCrypto.prefix),
+              ConfigParser.parseSingle(trimmed) != nil else {
+            return nil
+        }
+        let exp: TimeInterval? = expiryDays > 0 ? Date().timeIntervalSince1970 + Double(expiryDays * 86400) : nil
+        let cleanName = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = LockedConfigPayload(
+            uri: trimmed,
+            name: cleanName.isEmpty ? nil : cleanName,
+            expiresAt: exp,
+            note: cleanNote.isEmpty ? nil : cleanNote
+        )
+        return LockedConfigCrypto.encrypt(payload)
+    }
+
     func deleteServer(_ server: ServerProfile) {
         servers.removeAll { $0.id == server.id }
         if selectedServerId == server.id {
@@ -327,6 +351,11 @@ final class VpnManager: ObservableObject {
 
         guard let server = selectedServer else {
             errorMessage = "សូមជ្រើសរើសម៉ាស៊ីនមេជាមុនសិន"
+            return
+        }
+
+        if server.isExpired {
+            errorMessage = "Locked Config នេះបានផុតកំណត់ហើយ សូមទាក់ទងម្ចាស់ Config ដើម្បីទទួលយកថ្មី"
             return
         }
 
